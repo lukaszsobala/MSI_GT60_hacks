@@ -1,0 +1,9 @@
+# Firmware dumps and EFI variable copies contain your Windows product key
+# (ACPI MSDM), serial numbers and MAC addresses. Never publish them.
+*.bin
+*.rom
+*.var
+*.cap
+*.esl
+*.ESL
+__pycache__/

@@ -1,0 +1,16 @@
+[Unit]
+Description=Apply the GT60 EC fan profile (tools/ecfan.py)
+Requires=sys-kernel-debug.mount
+After=sys-kernel-debug.mount
+
+[Service]
+Type=oneshot
+# ec_sys may already be loaded read-only; reload it with write support
+ExecStartPre=-/usr/sbin/modprobe -r ec_sys
+ExecStartPre=/usr/sbin/modprobe ec_sys write_support=1
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/gt60-ecfan apply /usr/local/share/gt60-ecfan/profile.rw --yes
+# leave no writable EC interface behind
+ExecStopPost=-/usr/sbin/modprobe -r ec_sys
+
+[Install]
+WantedBy=multi-user.target

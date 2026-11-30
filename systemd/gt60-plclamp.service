@@ -1,0 +1,14 @@
+[Unit]
+Description=Turn on the CPU PL1 power limit clamp (tools/plclamp.py)
+# also re-run after resume, in case the firmware re-initialises the register
+After=suspend.target hibernate.target hybrid-sleep.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/sbin/modprobe msr
+# Optional PLCLAMP_ARGS="--pl1 23 --pl2 28 --tau 4" if the BIOS values do not apply
+EnvironmentFile=-/etc/default/gt60-plclamp
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/gt60-plclamp apply --yes $PLCLAMP_ARGS
+
+[Install]
+WantedBy=multi-user.target suspend.target hibernate.target hybrid-sleep.target

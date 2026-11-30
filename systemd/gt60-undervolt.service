@@ -1,0 +1,14 @@
+[Unit]
+Description=Apply the CPU voltage offsets (tools/undervolt.py)
+# also re-run after resume, in case the FIVR settings are lost in sleep
+After=suspend.target hibernate.target hybrid-sleep.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/sbin/modprobe msr
+# UNDERVOLT_ARGS="--core -80 --cache -80 --gpu -30", written by install-undervolt.sh
+EnvironmentFile=/etc/default/gt60-undervolt
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/gt60-undervolt apply --yes $UNDERVOLT_ARGS
+
+[Install]
+WantedBy=multi-user.target suspend.target hibernate.target hybrid-sleep.target
