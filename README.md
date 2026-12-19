@@ -39,8 +39,8 @@ You do all of this at your own risk. In particular:
 - **Don't set voltage offsets in the BIOS.** On E16F4IMS.51A any negative
   offset, even −10 mV, makes the boot fail and resets *all* BIOS settings.
   Undervolt from the OS instead.
-- **Undervolt values depend on the individual CPU.** The −100 mV (core, cache)
-  and −135 mV (iGPU) that are stable here may crash yours. Test your own with
+- **Undervolt values depend on the individual CPU.** The −95 mV (core),
+  −100 mV (cache) and −135 mV (iGPU) used here may crash yours. Test your own with
   `tools/uvtest.py` (see [cpu-tuning.md](docs/cpu-tuning.md)).
 - **The 7th fan-curve temperature is the EC's emergency shutdown point.** A
   wrong value turns the laptop off within seconds of applying it, or lets the
@@ -67,7 +67,7 @@ sudo chattr -i $V && printf '\x07\x00\x00\x00\x02' | sudo tee $V > /dev/null
 sudo systemctl disable --now thermald      # it restores the 200 W limit
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
 # values for the author's CPU: find yours with tools/uvtest.py first, these may crash it
-sudo sh systemd/install-undervolt.sh --core -100 --cache -100 --gpu -135
+sudo sh systemd/install-undervolt.sh --core -95 --cache -100 --gpu -135
 
 # 3. Fan curve at every boot
 sudo sh systemd/install-ecfan.sh fan-profiles/balanced.rw

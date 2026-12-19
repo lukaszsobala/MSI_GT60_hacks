@@ -35,7 +35,7 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 
 | Setting | Value used here | Linux |
 |---|---|---|
-| CPU core offset | −100 mV | `undervolt.py --core -100` |
+| CPU core offset | −95 mV | `undervolt.py --core -95` |
 | CPU cache (ring) offset | −100 mV | `undervolt.py --cache -100` |
 | Intel GPU (HD 4600) offset | −135 mV | `undervolt.py --gpu -135` |
 | PL1 (long term), clamp on | 23 W | `plclamp.py --pl1 23` (clamp always on) |
@@ -46,7 +46,7 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 **The undervolt values are for one specific CPU.** They were found with
 `tools/uvtest.py` and passed two hours of validation (see
 [Results on the test CPU](#results-on-the-test-cpu)). Every chip has a different
-voltage margin: −100 mV may freeze yours, or yours may take more. Find your own
+voltage margin: −95 mV may freeze yours, or yours may take more. Find your own
 values as below. The power limits depend on your cooling (paste, dust, fan
 wear, ambient temperature) and on the fan curve
 ([fan-curve.md](fan-curve.md)); 23/28 W suits the `balanced` curve, 25/30 W
@@ -84,13 +84,15 @@ everything, survives crashes, and suggests a daily value with a safety margin.
 | B-cores01, B-cores23 | the same on two cores, 30 s each | the 2-core turbo |
 | C-avx3 | mprime AVX2/FMA3, 1 thread, 40 s | large current steps at a medium clock |
 | C-all | mprime AVX2/FMA3 on all 8 threads, 90 s | full load at a low clock under the power limit |
-| D-bursts | `stress-ng --verify` on 8 threads, frozen and resumed every 20–500 ms, 45 s | fast load changes |
+| D-bursts | `stress-ng --verify` on 8 threads, frozen and resumed every 20–500 ms, 45 s | fast load changes at the all-core clock |
+| E-burst0…3 | the same with 1 thread on each physical core in turn, 30 s each | deep idle ↔ 1-core turbo, like desktop use: the test CPU crashed this way at an offset that passed every full-load part |
+| L-light | `stress-ng --cpu-load 10` on every physical core, 60 s | low clocks and constant idle transitions |
 | G-igpu | gpuverify (or vkmark) on the Intel GPU, 120 s | GPU plane only, and in `check` |
-| D-idle | nothing, 45 s | deep C-states and wake-up: undervolts often crash at idle |
+| D-idle | nothing, 90 s | deep C-states and wake-up: undervolts often crash at idle |
 
-A CPU step takes about 7.5 minutes, a GPU step (G-igpu and D-idle only) about 3.
+A CPU step takes about 11 minutes, a GPU step (G-igpu and D-idle only) about 3.5.
 Sweeps start at 0 and assume nothing about your chip. A core sweep that ends
-around −120 mV takes about 1.75 hours.
+around −120 mV takes about 2.5 hours.
 
 **A step fails on:**
 
@@ -109,8 +111,8 @@ tools/uvtest.py check --quick                     # 2-minute smoke test at the c
 tools/uvtest.py readback                          # do the core and cache offsets share a rail?
 tools/uvtest.py run --plane core                  # sweep the core offset
 tools/uvtest.py run --plane cache               # then the cache, 0 down to the core result
-tools/uvtest.py --pl1 30 --pl2 35 run --plane gpu --core -100 --cache -100
-tools/uvtest.py check --core -100 --cache -100 --gpu -135 --scale 6   # ~1 h validation
+tools/uvtest.py --pl1 30 --pl2 35 run --plane gpu --core -95 --cache -100
+tools/uvtest.py check --core -95 --cache -100 --gpu -135 --scale 6   # ~1.3 h validation
 tools/uvtest.py status                            # results so far (no root needed)
 ```
 
@@ -151,8 +153,11 @@ further. Pass `--stop` to go deeper anyway.
 
 - The state is saved to disk before every step and every part.
 - After a crash and reboot, run the same command again. The unfinished step
-  counts as failed, with the previous boot's kernel errors in the log, and the
-  sweep continues.
+  counts as failed and the sweep continues. The log gets the previous boot's
+  kernel errors and, more useful, the cause lines from the kernel's crash
+  record. The journal usually loses the last minutes before a crash, but the
+  kernel saves its log to EFI pstore, and systemd copies it to
+  `/var/lib/systemd/pstore/` at the next boot.
 - Ctrl-C is not a failure: the next `run` tests that step again.
 - Save your work before starting, run it in a terminal, and leave the laptop
   alone meanwhile. Other activity skews the idle part and the measurements.
@@ -251,11 +256,25 @@ the GPU at 30/35 W.
 | −100 | pass | 1508 MHz |
 | −110 | pass | 1553 MHz |
 | −115 | pass | 1556 MHz |
-| −120 | **crash** (hard reset, nothing logged) under the 2-core load | |
+| −120 | **crash** under the 2-core load on cores 0+1 | |
 
-The limit is −115 mV. The daily value is −100 mV, which leaves 15 mV of margin
-to the last pass and 20 mV to the crash. Going from −80 to −115 gave 6 % more
-all-core clock at the same power.
+The limit is −115 mV. Going from −80 to −115 gave 6 % more all-core clock at the
+same power. The first daily value was −100 mV, 15 mV of margin to the last pass.
+
+**−100 then crashed in daily use**, about 9 minutes after boot under light
+desktop load. The crash record had the same two lines as the −120 crash:
+
+```
+mce: CPUs not responding to MCE broadcast (may include false positives): 0,4
+Kernel panic - not syncing: Timeout: Not all CPUs entered broadcast exception handler
+```
+
+CPUs 0 and 4 are the two threads of physical core 0. A machine check was raised
+and core 0 had stopped responding: a typical core undervolt failure. Core 0 is
+this CPU's weakest core, and since the offset applies to all cores at once, it
+sets the limit. The sweep had tested light load and idle only briefly, which is
+why the E-burst and L-light parts and the longer idle were added. The daily core
+value is now **−95 mV**.
 
 **Cache** (core −100): everything from −80 to −125 mV passed (−125 was the
 tool's limit at the time; cache sweeps now stop at the core value).
@@ -281,7 +300,14 @@ total from −30. The daily value is −135 mV.
 
 **Validation:** −100 / −100 / −135 passed `check --scale 6` twice (2 × 56 min)
 at PL1 23 W / PL2 28 W / 4 s, including 12 minutes of gpuverify each time
-(2,787 rounds, 0 errors).
+(2,787 rounds, 0 errors). That was before the light-load parts existed, and the
+core value still crashed later. A passed check lowers the risk; it doesn't prove
+stability. If you get a crash, check the crash record:
+
+```
+sudo ls /var/lib/systemd/pstore/
+sudo grep -h '^<[0-2]>' /var/lib/systemd/pstore/*/*/dmesg*
+```
 
 ## Why a power limit with clamp
 
@@ -343,7 +369,7 @@ sudo modprobe msr
 sudo python3 tools/plclamp.py show
 sudo python3 tools/plclamp.py apply --pl1 23 --pl2 28 --tau 4 --yes
 sudo python3 tools/undervolt.py show
-sudo python3 tools/undervolt.py apply --core -100 --cache -100 --gpu -135 --yes   # your values
+sudo python3 tools/undervolt.py apply --core -95 --cache -100 --gpu -135 --yes   # your values
 sudo python3 tools/undervolt.py reset --yes                                    # back to 0
 ```
 
@@ -357,7 +383,7 @@ CPU_OUT_OF_SPEC" on the first write; that is expected.
 
 ```
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
-sudo sh systemd/install-undervolt.sh --core -100 --cache -100 --gpu -135    # your values
+sudo sh systemd/install-undervolt.sh --core -95 --cache -100 --gpu -135    # your values
 journalctl -b -u gt60-plclamp -u gt60-undervolt
 ```
 
@@ -387,16 +413,18 @@ cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw    # 23000000
 [ThrottleStop](https://www.techpowerup.com/download/techpowerup-throttlestop/)
 does the same:
 
-- *FIVR*: CPU Core and CPU Cache offset −99.6 mV (both "Unlock adjustable
-  voltage"), Intel GPU −134.8 mV, "OK - Save voltages immediately". ThrottleStop
-  steps in 1/1024 V, so these are the values next to −100 and −135.
+- *FIVR*: CPU Core offset −94.7 mV and CPU Cache offset −99.6 mV (both "Unlock
+  adjustable voltage"), Intel GPU −134.8 mV, "OK - Save voltages immediately".
+  ThrottleStop steps in 1/1024 V, so these are the values next to −95, −100 and
+  −135.
 - *TPL*: Long Power PL1 23 W with **Clamp** ticked, Turbo Time Limit 4 s, Short
   Power PL2 28 W.
 - Start ThrottleStop at logon with that profile.
 
-Both tools round offsets to 1/1024 V the same way (−100 mV → −99.61 mV,
-−135 mV → −134.77 mV), so the register values are identical. `undervolt.py show`
-then reads `0xf3400022` for core and cache and `0xeec00017` for the GPU.
+Both tools round offsets to 1/1024 V the same way (−95 mV → −94.73 mV,
+−100 mV → −99.61 mV, −135 mV → −134.77 mV), so the register values are
+identical. `undervolt.py show` then reads `0xf3e00022` for the core, `0xf3400022`
+for the cache and `0xeec00017` for the GPU.
 
 ## Register reference
 

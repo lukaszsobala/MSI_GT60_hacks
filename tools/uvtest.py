@@ -12,7 +12,12 @@ an undervolt fails:
   C-avxN    mprime AVX2/FMA3 on one core (mid clock, heavy current steps)
   C-all     mprime AVX2/FMA3 on all 8 threads under the power limit (low clock)
   D-bursts  stress-ng --verify on all threads, frozen and resumed (SIGSTOP/SIGCONT)
-            every 20-500 ms: fast idle <-> load transitions
+            every 20-500 ms: fast idle <-> load transitions (all-core clock)
+  E-burstN  the same with 1 thread on physical core N: deep idle <-> 1-core turbo,
+            like desktop use (the test CPU's core 0 crashed this way at an
+            offset that passed every full-load part)
+  L-light   stress-ng --cpu-load 10 on every physical core: low clocks and
+            constant C-state transitions
   D-idle    nothing; undervolts often crash in deep C-states or on wake-up
   G-igpu    load on the Intel GPU, used for the gpu plane and by `check`:
             --gputest verify (default): tools/gpuverify.c (built into DIR/bin on
@@ -54,7 +59,8 @@ verify|vkmark (a sweep keeps the one it started with), --mprime PATH (default:
 `mprime` in PATH, else ~/mprime/mprime), --dir DIR (default uvtest-results in
 the repo: state, log, samples.csv, results.csv, outputs).
 Durations per part at --scale 1: A 40 s per core, B 30 s per pair, C 40 + 90 s,
-D 45 + 45 s, G 120 s; about 7 minutes per CPU step. --quick = --scale 0.2.
+D-bursts 45 s, E 30 s per core, L 60 s, D-idle 90 s, G 120 s; about 11 minutes
+per CPU step. --quick = --scale 0.2.
 Don't press the Cooler Boost key during a test: a cooler CPU is more stable, so
 the result would be optimistic. The fan curve in the EC is used as it is.
 """
@@ -87,7 +93,12 @@ KPAT = re.compile(r'mce:|machine check|hardware error|\bMCE\b|GPU HANG|i915.*(ha
                   r'rcu.*stall|BUG:|Oops|watchdog', re.I)
 MPRIME_BAD = re.compile(r'FATAL ERROR|ILLEGAL SUMOUT|SUMOUT error|Hardware failure|'
                         r'Possible hardware|TORTURE TEST FAILED|Rounding was', re.I)
-BASE = {'A': 40, 'B': 30, 'C': 90, 'D': 45, 'G': 120}
+BASE = {'A': 40, 'B': 30, 'C': 90, 'D': 45, 'E': 30, 'L': 60, 'I': 90, 'G': 120}
+PSTORE_DIR = '/var/lib/systemd/pstore'
+PSTORE_SYS = '/sys/fs/pstore'
+PANIC_PAT = re.compile(r'panic|mce:|machine check|hardware error|BUG:|Oops|general protection|'
+                       r'RIP:|watchdog|lockup', re.I)
+PANIC_SKIP = re.compile(r'Kernel Offset|Shutting down cpus|---\[ end')
 
 USER = None          # pwd entry of the calling user; loads run as them
 MPRIME = None        # --mprime
@@ -278,6 +289,37 @@ def kernel_errors(since=None, boot='0'):
 
 # ---------------------------------------------------------------- topology
 
+def pstore_panic(since):
+    """The cause lines (panic, MCE, BUG, Oops...) of the first kernel crash record
+    written since `since`. The journal usually loses the last minutes before a
+    crash; EFI pstore keeps the kernel log, and systemd-pstore copies it to
+    /var/lib/systemd/pstore/<crash time>/ at the next boot."""
+    recs = {}
+    for f in glob.glob(os.path.join(PSTORE_DIR, '*', '*', 'dmesg*')):
+        t = os.path.basename(os.path.dirname(os.path.dirname(f)))
+        if t.isdigit():
+            recs.setdefault(int(t), []).append(f)
+    for f in glob.glob(os.path.join(PSTORE_SYS, 'dmesg*')):    # not yet archived
+        try:
+            recs.setdefault(int(os.path.getmtime(f)), []).append(f)
+        except OSError:
+            pass
+    recs = {t: fs for t, fs in recs.items() if t >= since - 60}
+    if not recs:
+        return []
+    lines = set()
+    for f in recs[min(recs)]:
+        try:
+            for ln in open(f, errors='replace'):
+                m = re.match(r'<(\d)>\[\s*([\d.]+)\]\s*(.*)', ln)
+                if m and (int(m.group(1)) <= 2 or PANIC_PAT.search(m.group(3))) \
+                        and not PANIC_SKIP.match(m.group(3)):
+                    lines.add((float(m.group(2)), m.group(3).strip()))
+        except OSError:
+            pass
+    return [t for _, t in sorted(lines)][:8]
+
+
 def first_threads():
     """One logical CPU per physical core, e.g. [0, 1, 2, 3]."""
     seen, out = set(), []
@@ -362,6 +404,25 @@ def load_mprime(tag, cpus, cores, ht, avx=True):
             return 'mprime: no completion summary (killed?)'
         if any(int(e) or int(w) for _, e, w in errs):
             return f'mprime: errors/warnings {errs}'
+        return None
+    return p, finish, None
+
+
+def load_light(tag, cpus, pct=10):
+    """stress-ng at a low duty cycle: low clocks, constant idle <-> busy transitions."""
+    cmd = ['stress-ng', '--cpu', str(len(cpus)), '--cpu-load', str(pct),
+           '--taskset', ','.join(map(str, cpus)), '--cpu-method', 'all', '--verify',
+           '--timeout', '1d', '--metrics-brief']
+    p = start(cmd, os.path.join(OUT, 'out', tag + '.txt'))
+
+    def finish():
+        early = p.poll()
+        out = stop(p, signal.SIGINT)
+        if early is not None:
+            return f'stress-ng exited by itself (code {early})'
+        if re.search(r'failed:\s*[1-9]|verif\w* fail|fail\w*.*mismatch', out, re.I):
+            line = next(ln for ln in out.splitlines() if re.search(r'fail', ln, re.I))
+            return f'stress-ng: {line.strip()}'
         return None
     return p, finish, None
 
@@ -512,6 +573,9 @@ def battery(kind, scale):
         parts.append(('C-all', sec['C'], ALL_CPUS,
                       lambda t: load_mprime(t, ALL_CPUS, len(cores), True)))
         parts.append(('D-bursts', sec['D'], ALL_CPUS, lambda t: load_bursts(t, ALL_CPUS)))
+        for c in cores:
+            parts.append((f'E-burst{c}', sec['E'], [c], lambda t, c=c: load_bursts(t, [c])))
+        parts.append(('L-light', sec['L'], cores, lambda t: load_light(t, cores)))
     if kind in ('gpu', 'all') and GPUTEST == 'verify':
         parts.append(('G-igpu', sec['G'], [0], load_gpuverify))
     elif kind in ('gpu', 'all'):
@@ -522,7 +586,7 @@ def battery(kind, scale):
             sys.exit('gpu plane needs vkmark with the Intel GPU visible: apt install vkmark')
         else:
             log('note: vkmark missing or no Intel Vulkan device; skipping G-igpu')
-    parts.append(('D-idle', sec['D'], ALL_CPUS, None))
+    parts.append(('D-idle', sec['I'], ALL_CPUS, None))
     return parts
 
 
@@ -679,18 +743,22 @@ def cmd_run(args, sens):
     if cur:
         if cur['boot'] != boot_id() and not cur.get('interrupted'):
             kerr = kernel_errors(boot='-1')[-10:]
+            panic = pstore_panic(time.mktime(time.strptime(cur['time'], '%Y-%m-%dT%H:%M:%S')))
+            reason = 'crash/reboot' + (f' ({panic[0]})' if panic else '')
             log(f'step {cur["offset"]:+g} mV was running ({cur["part"]}) when the system went '
                 f'down: counted as a FAIL')
             for ln in kerr:
                 log(f'  previous boot: {ln}')
+            for ln in panic:
+                log(f'  crash record: {ln}')
             s['history'].append({'offset': cur['offset'], 'verdict': 'FAIL',
-                                 'part': cur['part'], 'reason': 'crash/reboot',
-                                 'kernel': kerr, 'time': cur['time']})
+                                 'part': cur['part'], 'reason': reason,
+                                 'kernel': kerr + panic, 'time': cur['time']})
             s['first_fail'] = cur['offset'] if s['first_fail'] is None \
                 else max(s['first_fail'], cur['offset'])
             offs = dict(s['fixed'], **{s['plane']: cur['offset']})
             result_row(os.path.join(OUT, 'results.csv'), s['plane'], offs,
-                       [{'part': cur['part'], 'ok': False, 'reason': 'crash/reboot',
+                       [{'part': cur['part'], 'ok': False, 'reason': reason,
                          'tmax': 0, 'vid': 0}], 'FAIL')
         else:
             log(f'step {cur["offset"]:+g} mV was interrupted: testing it again')
