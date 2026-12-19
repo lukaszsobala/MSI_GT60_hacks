@@ -43,11 +43,10 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 | PL2 (short term) | 28 W | `plclamp.py --pl2 28` |
 | Turbo ratios (1/2/3/4 cores) | 34/33/32/32 (stock) | nothing to do |
 
-**The undervolt values are for one specific CPU.** They were found with
-`tools/uvtest.py` and passed two hours of validation (see
-[Results on the test CPU](#results-on-the-test-cpu)). Every chip has a different
-voltage margin: −95 mV may freeze yours, or yours may take more. Find your own
-values as below. The power limits depend on your cooling (paste, dust, fan
+**The undervolt values are for one specific CPU** (see
+[Results on the test CPU](#results-on-the-test-cpu)); they are still being
+checked in daily use. Every chip has a different voltage margin: −95 mV may
+freeze yours, or yours may take more. Find your own values as below. The power limits depend on your cooling (paste, dust, fan
 wear, ambient temperature) and on the fan curve
 ([fan-curve.md](fan-curve.md)); 23/28 W suits the `balanced` curve, 25/30 W
 with τ 3 s also works if you accept more heat and fan noise.
@@ -85,7 +84,7 @@ everything, survives crashes, and suggests a daily value with a safety margin.
 | C-avx3 | mprime AVX2/FMA3, 1 thread, 40 s | large current steps at a medium clock |
 | C-all | mprime AVX2/FMA3 on all 8 threads, 90 s | full load at a low clock under the power limit |
 | D-bursts | `stress-ng --verify` on 8 threads, frozen and resumed every 20–500 ms, 45 s | fast load changes at the all-core clock |
-| E-burst0…3 | the same with 1 thread on each physical core in turn, 30 s each | deep idle ↔ 1-core turbo, like desktop use: the test CPU crashed this way at an offset that passed every full-load part |
+| E-burst0…3 | the same with 1 thread on each physical core in turn, 30 s each | deep idle ↔ 1-core turbo, like desktop use; offsets that pass every full-load part can fail here |
 | L-light | `stress-ng --cpu-load 10` on every physical core, 60 s | low clocks and constant idle transitions |
 | G-igpu | gpuverify (or vkmark) on the Intel GPU at full clock, 120 s | GPU plane only, and in `check` |
 | G-low | gpuverify light mode (little work, random 20–500 ms pauses) with the iGPU clock capped at its minimum (200 MHz) via sysfs, 60 s | the lowest GPU voltage and idle ↔ busy transitions, as when the iGPU only drives the display; with `--gputest verify` |
@@ -148,9 +147,9 @@ a failure, it says so: the real limit is lower.
 
 **The cache sweep** goes from 0 down to the core value: `--core MV`, or, if you
 leave that out, the suggestion of a finished core sweep. It runs with the core
-at that value. On the test CPU, cache offsets deeper than the core saved no
-measurable power (see the results), so there is little to gain from testing
-further. Pass `--stop` to go deeper anyway.
+at that value. Cache offsets deeper than the core save no measurable power (see
+the results), so there is little point in going further. Pass `--stop` to go
+deeper anyway.
 
 **Crashes and interruptions:**
 
@@ -165,21 +164,26 @@ further. Pass `--stop` to go deeper anyway.
 - Save your work before starting, run it in a terminal, and leave the laptop
   alone meanwhile. Other activity skews the idle part and the measurements.
 
-**The power limit during the test** decides which clocks get tested. At 21 W the
-1- and 2-core parts still reach full turbo, so the default is fine for core and
-cache. The CPU and iGPU share one budget, though: at 21 W the iGPU only reached
-about 935 MHz of its 1150 MHz under vkmark. At 23 W gpuverify averaged about
-1080 MHz, which is close enough; at 30/35 W it holds 1100–1150 MHz. The light GPU
-parts draw only ~10 W, so the limit doesn't matter for them. Validate at your
-daily limit.
+**The power limit during the test** decides which clocks get tested:
+
+- Core and cache sweeps: the default 21/28 W is fine. The 1- and 2-core parts
+  still reach full turbo.
+- GPU sweep: use at least 23 W. The CPU and iGPU share one budget, and G-igpu
+  should run near the iGPU's 1150 MHz maximum (about 1080 MHz at 23 W, 935 MHz at
+  21 W). The light GPU parts draw only ~10 W.
+- `check`: your daily limit.
 
 **Don't press Cooler Boost** (the fan key) during a test. A cooler CPU is more
 stable, so the result would be optimistic.
 
 **Order:** core first, then cache (it takes the core result), then the GPU
-with both, then one long `check` of all three together.
-`readback` tells you whether the cache needs its own sweep. On the test CPU, the
-cache offset moved the core voltage by only 9 mV of 80, so it did.
+with both, then a long `check` of all three together (see
+[Extended verification](#extended-verification)).
+
+`readback` shows whether core and cache share a voltage rail. If the cache
+offset moves the core voltage about as much as the core offset does, one sweep
+with core = cache is enough. If it barely moves it (9 mV of 80 on the test CPU),
+sweep the cache separately.
 
 **Output** in `uvtest-results/` (git-ignored):
 
@@ -265,9 +269,34 @@ done
 ```
 
 A `check` keeps no state. After a crash, the last part line in `uvtest.log` shows
-what was running, and the crash record shows why (see below). Days of normal use
-remain the final test: on the test CPU, two combinations crashed on the desktop
-after passing every check.
+what was running; see [If it crashes](#if-it-crashes) for why.
+
+A passed check lowers the risk; it doesn't prove stability. Use the laptop
+normally for a few days before you treat the values as final. Light desktop
+load can still find failures that hours of testing missed.
+
+#### If it crashes
+
+The journal usually loses the last minutes before a crash. The kernel's own log
+is kept in EFI pstore, and systemd copies it to `/var/lib/systemd/pstore/` at the
+next boot. After a crash during `uvtest.py run`, the tool reads it and logs the
+cause. To read it yourself:
+
+```
+sudo ls /var/lib/systemd/pstore/
+sudo grep -h '^<[0-2]>' /var/lib/systemd/pstore/*/*/dmesg*
+```
+
+| What you see | Likely cause | What to change |
+|---|---|---|
+| `mce: CPUs not responding to MCE broadcast: 0,4` and `Kernel panic` | a core stopped responding to a machine check (CPUs 0 and 4 are the two threads of core 0; see `/sys/devices/system/cpu/cpu0/topology/thread_siblings_list`) | core offset first, or the cache offset |
+| no new record at all | a hard freeze: any plane, including the iGPU at low clock | back off the plane you changed last; sweep the GPU with the light parts |
+| `MISMATCH` in G-low or G-bursts, or an i915 GPU hang in the kernel log | iGPU offset | GPU offset |
+| mprime or stress-ng errors without a crash | core or cache | the plane being swept |
+
+Change one offset at a time, so the next crash (or the lack of one) tells you
+something. If the system crashes during boot, mask the service from GRUB (see
+[Linux](#linux)).
 
 #### Without the script
 
@@ -287,10 +316,11 @@ chip.
 
 ### Results on the test CPU
 
-Each plane was swept as above. Core and cache were swept at PL1 21 W / PL2 28 W,
-the GPU at 30/35 W (full clock) and at 23/28 W (with the light GPU parts).
+Reference data from one i7-4700MQ. Core and cache were swept at PL1 21 W /
+PL2 28 W, the GPU at 30/35 W (full clock only) and at 23/28 W (with the light
+GPU parts).
 
-**Core** (cache −80, GPU −30):
+**Core** (cache −80, iGPU −30):
 
 | Offset | Result | All-core clock, mprime AVX2 at 21 W |
 |---|---|---|
@@ -299,42 +329,17 @@ the GPU at 30/35 W (full clock) and at 23/28 W (with the light GPU parts).
 | −100 | pass | 1508 MHz |
 | −110 | pass | 1553 MHz |
 | −115 | pass | 1556 MHz |
-| −120 | **crash** under the 2-core load on cores 0+1 | |
+| −120 | **crash** under the 2-core load on cores 0+1 (core 0 stopped responding) | |
 
-The limit is −115 mV. Going from −80 to −115 gave 6 % more all-core clock at the
-same power. The first daily value was −100 mV, 15 mV of margin to the last pass.
+The limit under load is −115 mV; −80 → −115 gives 6 % more all-core clock at the
+same power. Under light load the limit is higher (see *Daily use* below).
 
-**−100 then crashed in daily use**, about 9 minutes after boot under light
-desktop load. The crash record had the same two lines as the −120 crash:
+**Cache** (core −100): everything from −80 to −125 mV passed. Deeper cache
+offsets saved nothing measurable: idle package power stayed at 8.0–8.2 W, and the
+all-core clock within noise (1501–1529 MHz).
 
-```
-mce: CPUs not responding to MCE broadcast (may include false positives): 0,4
-Kernel panic - not syncing: Timeout: Not all CPUs entered broadcast exception handler
-```
-
-CPUs 0 and 4 are the two threads of physical core 0. A machine check was raised
-and core 0 had stopped responding: a typical core undervolt failure. Core 0 is
-this CPU's weakest core, and since the offset applies to all cores at once, it
-sets the limit. The sweep had tested light load and idle only briefly, which is
-why the E-burst and L-light parts and the longer idle were added.
-
-**−95 (cache −100, iGPU −135) crashed too**, minutes after it was applied, again
-under light desktop load. This time the kernel wrote no crash record: a hard
-freeze. Both crashed combinations had the cache at −100 and the iGPU at −135. The
-iGPU had only been tested at full clock, while on the desktop it mostly idles at
-its lowest clock, so the iGPU is a suspect too. That is why the G-low and
-G-bursts parts were added. The GPU sweep with them confirmed it (see **GPU at low
-clock** below): at −135 the iGPU computes wrong pixels at its lowest clock. The
-values in the table above are the ones now under test.
-
-**Cache** (core −100): everything from −80 to −125 mV passed (−125 was the
-tool's limit at the time; cache sweeps now stop at the core value).
-Going deeper gained nothing measurable: idle package power stayed at 8.0–8.2 W,
-and the all-core clock stayed between 1501 and 1529 MHz, which is within noise.
-The daily value is −100 mV, the same as the core, with 25 mV of margin.
-
-**GPU** (core and cache −100; package power under gpuverify, iGPU at about
-1130 MHz, CPU nearly idle):
+**GPU at full clock** (core and cache −100; package power under gpuverify, iGPU at
+about 1130 MHz, CPU nearly idle):
 
 | GPU offset | Result | Package power |
 |---|---|---|
@@ -344,11 +349,8 @@ The daily value is −100 mV, the same as the core, with 25 mV of margin.
 | −120 | pass | 25.2 W |
 | −150 | pass | 24.5 W |
 
-There were no mismatches in over 6,000 checked rounds. The sweep stopped at
-−150 mV, the tool's limit at the time, without a failure: this iGPU's real limit
-is lower. Each 10 mV saves about 0.3 W near the end, 4 W in
-total from −30. −135 mV was the first daily value; it was tested at full clock
-only (see the crashes above).
+No mismatches in over 6,000 checked rounds. Each 10 mV saves about 0.3 W near
+the end, 4 W in total from −30. Full clock is not where this iGPU fails first:
 
 **GPU at low clock** (core and cache −95, 23/28 W, `--scale 2`: G-low and G-bursts
 2 min each per step):
@@ -359,22 +361,25 @@ only (see the crashes above).
 | −135 | pass | **FAIL** after 20 s: 72 pixels wrong | |
 | −140 | pass | **FAIL** after 22 s: 868 pixels wrong | |
 
-The iGPU fails at its lowest clock long before it fails at full clock (which
-still passed at −150). The failures were wrong pixels, with no hang and no
-kernel message. Only a bit-exact check catches them, and only at low clock. Both
-failing steps went wrong within about 20 s, while −130 ran 2 minutes clean. The
-limit is −130 mV; the daily value is **−115 mV**.
+The failures were wrong pixels, with no hang and no kernel message. Only a
+bit-exact check at low clock catches them. The limit is −130 mV.
 
-**Validation:** −100 / −100 / −135 passed `check --scale 6` twice (2 × 56 min)
-at PL1 23 W / PL2 28 W / 4 s, including 12 minutes of gpuverify each time
-(2,787 rounds, 0 errors). That was before the light-load parts existed, and the
-core value still crashed later. A passed check lowers the risk; it doesn't prove
-stability. If you get a crash, check the crash record:
+**Daily use** (light desktop load: browser, editor, media; the iGPU only drives
+the display):
 
-```
-sudo ls /var/lib/systemd/pstore/
-sudo grep -h '^<[0-2]>' /var/lib/systemd/pstore/*/*/dmesg*
-```
+| Core / cache / iGPU | Result |
+|---|---|
+| −100 / −100 / −135 | crash after ~9 min: `CPUs not responding to MCE broadcast: 0,4` (core 0) |
+| −95 / −100 / −135 | hard freeze within minutes, no crash record |
+| −95 / −95 / −115 | in use (the values in the table at the top) |
+
+Both crashed combinations had passed every full-load test, and the first one
+also two 1-hour checks. What follows from that, and what the light parts
+(E-burst, L-light, G-low, G-bursts) test for:
+
+- Light load and idle need as much testing as full load.
+- The iGPU fails at its lowest clock before it fails at full clock.
+- The weakest core sets the limit for all cores, because the offset is shared.
 
 ## Why a power limit with clamp
 
@@ -405,11 +410,11 @@ Lightly threaded loads (1–2 threads) still reach 97–98 °C on the hottest co
 for up to a minute: that is heat density in one core, and more fan doesn't
 help. Lower 1–2 core turbo ratios would.
 
-On the test unit the cores also differ. The same single-core load at 23 W takes
-core 0 to 99 °C, where it throttles for 30–40 % of the time, but core 3 only to
-86–90 °C. That spread points to dry paste or poor heatsink contact over that
-side of the die. If you see the same in `uvtest.log` or turbostat, a repaste is
-worth more single-core clock than any further undervolt.
+**Check for uneven core temperatures.** On the test unit the same single-core
+load at 23 W takes core 0 to 99 °C (throttling 30–40 % of the time) but core 3
+only to 86–90 °C. A spread like that points to dry paste or poor heatsink
+contact over one side of the die. If you see it in `uvtest.log` (A-core parts)
+or turbostat, a repaste gains more single-core clock than any further undervolt.
 
 ## Linux
 
