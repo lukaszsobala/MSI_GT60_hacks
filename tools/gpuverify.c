@@ -23,8 +23,14 @@
  * Exit: 0 all good, 1 mismatch, 2 setup error, 3 GPU reset / context lost.
  *
  * Build: gcc -O2 -Wall -o gpuverify gpuverify.c -lEGL -lGLESv2
- * Usage: gpuverify [--seconds N] [--ref FILE] [--iters N] [--match STR]
- *                  [--keep-going] [--list]
+ * Usage: gpuverify [--seconds N] [--ref FILE] [--iters N] [--layers N]
+ *                  [--gap-ms MIN:MAX] [--match STR] [--keep-going] [--list]
+ *
+ * Light mode, for undervolt failures at low GPU clocks and on idle <-> busy
+ * transitions: little work per round (e.g. --iters 256 --layers 6) and a random
+ * pause between rounds (--gap-ms 20:500), so the GPU drops into its idle state
+ * (RC6) and wakes up again every round. The reference id includes iters and
+ * layers, so light mode needs its own --ref file.
  */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -42,7 +48,7 @@
 #define WORDS   3u              /* output words per invocation */
 #define FB      1024            /* render target size */
 #define TEXSZ   512
-#define LAYERS  48
+#define LAYERS  48              /* default; --layers */
 
 #ifndef GL_CONTEXT_LOST
 #define GL_CONTEXT_LOST 0x0507
@@ -352,8 +358,8 @@ static void check_reset(const char *where)
 
 static void usage(void)
 {
-    fputs("usage: gpuverify [--seconds N] [--ref FILE] [--iters N] [--match STR]\n"
-          "                 [--keep-going] [--list]\n", stderr);
+    fputs("usage: gpuverify [--seconds N] [--ref FILE] [--iters N] [--layers N]\n"
+          "                 [--gap-ms MIN:MAX] [--match STR] [--keep-going] [--list]\n", stderr);
     exit(2);
 }
 
@@ -363,6 +369,8 @@ int main(int argc, char **argv)
     const char *ref_path = NULL, *match = "Intel";
     uint32_t iters = 2048;
     int keep_going = 0, list = 0, robust = 0;
+    int layers = LAYERS, gap_min = 0, gap_max = 0;
+    unsigned int seed = (unsigned int)time(NULL);
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
@@ -373,13 +381,21 @@ int main(int argc, char **argv)
             iters = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--match") && i + 1 < argc)
             match = argv[++i];
-        else if (!strcmp(argv[i], "--keep-going"))
+        else if (!strcmp(argv[i], "--layers") && i + 1 < argc)
+            layers = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--gap-ms") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%d:%d", &gap_min, &gap_max) != 2 || gap_min < 0
+                || gap_max < gap_min)
+                usage();
+        } else if (!strcmp(argv[i], "--keep-going"))
             keep_going = 1;
         else if (!strcmp(argv[i], "--list"))
             list = 1;
         else
             usage();
     }
+    if (layers < 1)
+        usage();
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -453,7 +469,9 @@ int main(int argc, char **argv)
     double t = now();
     cpu_reference(ref, iters);
     printf("CPU reference: %.1f s; %u invocations x %u iterations, %d layers at %dx%d\n",
-           now() - t, N_INV, iters, LAYERS, FB, FB);
+           now() - t, N_INV, iters, layers, FB, FB);
+    if (gap_max > 0)
+        printf("light mode: random %d-%d ms pause between rounds\n", gap_min, gap_max);
 
     double t0 = now(), next_report = t0 + 10, tc = 0, tr = 0;
     unsigned long it = 0, errors = 0;
@@ -486,7 +504,7 @@ int main(int argc, char **argv)
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glEnable(GL_BLEND);
         glUniform1i(mode_loc, 1);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, LAYERS);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, layers);
         memset(rbuf, 0, rbytes);
         glReadPixels(0, 0, FB, FB, GL_RGBA, GL_UNSIGNED_BYTE, rbuf);
         check_reset("render");
@@ -520,7 +538,7 @@ int main(int argc, char **argv)
                 char id[1024], line[1024], fid[1024] = "";
                 unsigned long long fc = 0, fr = 0;
                 snprintf(id, sizeof id, "%s | %s | n=%u iters=%u layers=%d fb=%d",
-                         renderer, version, N_INV, iters, LAYERS, FB);
+                         renderer, version, N_INV, iters, layers, FB);
                 FILE *f = fopen(ref_path, "r");
                 if (f) {
                     while (fgets(line, sizeof line, f)) {
@@ -596,6 +614,11 @@ int main(int argc, char **argv)
                 break;
         }
         it++;
+        if (gap_max > 0 && !stop_flag) {        /* idle: let the GPU enter RC6 */
+            int ms = gap_min + (gap_max > gap_min ? rand_r(&seed) % (gap_max - gap_min + 1) : 0);
+            struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+            nanosleep(&ts, NULL);
+        }
         if (now() >= next_report) {
             printf("t=%.0fs iterations=%lu (compute %.0f ms, render %.0f ms each) errors=%lu\n",
                    now() - t0, it, tc / it * 1000, tr / it * 1000, errors);

@@ -35,9 +35,9 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 
 | Setting | Value used here | Linux |
 |---|---|---|
-| CPU core offset | −95 mV | `undervolt.py --core -95` |
-| CPU cache (ring) offset | −100 mV | `undervolt.py --cache -100` |
-| Intel GPU (HD 4600) offset | −135 mV | `undervolt.py --gpu -135` |
+| CPU core offset | −95 mV (under test) | `undervolt.py --core -95` |
+| CPU cache (ring) offset | −95 mV (under test) | `undervolt.py --cache -95` |
+| Intel GPU (HD 4600) offset | −125 mV (under test) | `undervolt.py --gpu -125` |
 | PL1 (long term), clamp on | 23 W | `plclamp.py --pl1 23` (clamp always on) |
 | PL1 time window | 4 s | `plclamp.py --tau 4` |
 | PL2 (short term) | 28 W | `plclamp.py --pl2 28` |
@@ -87,10 +87,13 @@ everything, survives crashes, and suggests a daily value with a safety margin.
 | D-bursts | `stress-ng --verify` on 8 threads, frozen and resumed every 20–500 ms, 45 s | fast load changes at the all-core clock |
 | E-burst0…3 | the same with 1 thread on each physical core in turn, 30 s each | deep idle ↔ 1-core turbo, like desktop use: the test CPU crashed this way at an offset that passed every full-load part |
 | L-light | `stress-ng --cpu-load 10` on every physical core, 60 s | low clocks and constant idle transitions |
-| G-igpu | gpuverify (or vkmark) on the Intel GPU, 120 s | GPU plane only, and in `check` |
+| G-igpu | gpuverify (or vkmark) on the Intel GPU at full clock, 120 s | GPU plane only, and in `check` |
+| G-low | gpuverify light mode (little work, random 20–500 ms pauses) with the iGPU clock capped at its minimum (200 MHz) via sysfs, 60 s | the lowest GPU voltage and idle ↔ busy transitions, as when the iGPU only drives the display; with `--gputest verify` |
+| G-bursts | the same without the cap, 60 s | GPU clocks in the middle range |
 | D-idle | nothing, 90 s | deep C-states and wake-up: undervolts often crash at idle |
 
-A CPU step takes about 11 minutes, a GPU step (G-igpu and D-idle only) about 3.5.
+A CPU step takes about 11 minutes, a GPU step (the G parts and D-idle) about 5.5.
+The iGPU clock cap is removed after G-low, and also when the test stops early.
 Sweeps start at 0 and assume nothing about your chip. A core sweep that ends
 around −120 mV takes about 2.5 hours.
 
@@ -185,7 +188,7 @@ cache offset moved the core voltage by only 9 mV of 80, so it did.
 | `samples.csv` | 1 s samples: core temperatures, package W, MHz, VID, throttle flag, iGPU MHz, fan duty |
 | `state-<plane>.json` | sweep state (what `status` and a resumed `run` read) |
 | `out/` | raw output of every load |
-| `gpuverify-ref.txt` | gpuverify's reference hashes, made once at GPU offset 0 |
+| `gpuverify-ref.txt`, `gpuverify-ref-light.txt` | gpuverify's reference hashes (full and light mode), made once at GPU offset 0 |
 
 #### gpuverify: catching GPU artifacts
 
@@ -205,6 +208,12 @@ must also match hashes stored earlier at a safe offset. If FILE doesn't exist,
 gpuverify writes it. One round takes about 250 ms on the HD 4600, at its full
 clock.
 
+**Light mode** (`--iters 256 --layers 6 --gap-ms 20:500` in uvtest) does little
+work per round and pauses for a random time between rounds. The GPU then drops
+into its idle state (RC6) and wakes up again every round, and its clock stays low.
+An undervolt that is fine at full clock can fail there. The light-mode work
+differs, so it needs its own reference file.
+
 It runs on the EGL device platform, picks the GPU whose renderer name contains
 "Intel", and asks the driver to report GPU resets. It also works on its own:
 
@@ -218,7 +227,9 @@ gcc -O2 -Wall -o gpuverify tools/gpuverify.c -lEGL -lGLESv2
 |---|---|
 | `--seconds N` | run time (default: until Ctrl-C) |
 | `--ref FILE` | compare the first round with FILE, or write FILE if it doesn't exist |
-| `--iters N` | length of the compute chains |
+| `--iters N` | length of the compute chains (default 2048) |
+| `--layers N` | number of blended quads in the render (default 48) |
+| `--gap-ms MIN:MAX` | random pause between rounds, for light mode (default none) |
 | `--match STR` | choose a GPU by renderer name |
 | `--keep-going` | count errors instead of stopping at the first |
 | exit 0 | no errors |
@@ -273,8 +284,15 @@ CPUs 0 and 4 are the two threads of physical core 0. A machine check was raised
 and core 0 had stopped responding: a typical core undervolt failure. Core 0 is
 this CPU's weakest core, and since the offset applies to all cores at once, it
 sets the limit. The sweep had tested light load and idle only briefly, which is
-why the E-burst and L-light parts and the longer idle were added. The daily core
-value is now **−95 mV**.
+why the E-burst and L-light parts and the longer idle were added.
+
+**−95 (cache −100, iGPU −135) crashed too**, minutes after it was applied, again
+under light desktop load. This time the kernel wrote no crash record: a hard
+freeze. Both crashed combinations had the cache at −100 and the iGPU at −135. The
+iGPU had only been tested at full clock, while on the desktop it mostly idles at
+its lowest clock, so the iGPU is a suspect too. That is why the G-low and
+G-bursts parts were added. The values are being re-tested; the table above shows
+the ones under test.
 
 **Cache** (core −100): everything from −80 to −125 mV passed (−125 was the
 tool's limit at the time; cache sweeps now stop at the core value).
@@ -296,7 +314,8 @@ The daily value is −100 mV, the same as the core, with 25 mV of margin.
 There were no mismatches in over 6,000 checked rounds. The sweep stopped at
 −150 mV, the tool's limit at the time, without a failure: this iGPU's real limit
 is lower. Each 10 mV saves about 0.3 W near the end, 4 W in
-total from −30. The daily value is −135 mV.
+total from −30. −135 mV was the first daily value; it was tested at full clock
+only (see the crashes above).
 
 **Validation:** −100 / −100 / −135 passed `check --scale 6` twice (2 × 56 min)
 at PL1 23 W / PL2 28 W / 4 s, including 12 minutes of gpuverify each time
@@ -369,7 +388,7 @@ sudo modprobe msr
 sudo python3 tools/plclamp.py show
 sudo python3 tools/plclamp.py apply --pl1 23 --pl2 28 --tau 4 --yes
 sudo python3 tools/undervolt.py show
-sudo python3 tools/undervolt.py apply --core -95 --cache -100 --gpu -135 --yes   # your values
+sudo python3 tools/undervolt.py apply --core -95 --cache -95 --gpu -125 --yes   # your values
 sudo python3 tools/undervolt.py reset --yes                                    # back to 0
 ```
 
@@ -383,7 +402,7 @@ CPU_OUT_OF_SPEC" on the first write; that is expected.
 
 ```
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
-sudo sh systemd/install-undervolt.sh --core -95 --cache -100 --gpu -135    # your values
+sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -125    # your values
 journalctl -b -u gt60-plclamp -u gt60-undervolt
 ```
 
@@ -413,18 +432,16 @@ cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw    # 23000000
 [ThrottleStop](https://www.techpowerup.com/download/techpowerup-throttlestop/)
 does the same:
 
-- *FIVR*: CPU Core offset −94.7 mV and CPU Cache offset −99.6 mV (both "Unlock
-  adjustable voltage"), Intel GPU −134.8 mV, "OK - Save voltages immediately".
-  ThrottleStop steps in 1/1024 V, so these are the values next to −95, −100 and
-  −135.
+- *FIVR*: CPU Core and CPU Cache offset −94.7 mV (both "Unlock adjustable
+  voltage"), Intel GPU −125.0 mV, "OK - Save voltages immediately". ThrottleStop
+  steps in 1/1024 V, so these are the values next to −95 and −125.
 - *TPL*: Long Power PL1 23 W with **Clamp** ticked, Turbo Time Limit 4 s, Short
   Power PL2 28 W.
 - Start ThrottleStop at logon with that profile.
 
 Both tools round offsets to 1/1024 V the same way (−95 mV → −94.73 mV,
-−100 mV → −99.61 mV, −135 mV → −134.77 mV), so the register values are
-identical. `undervolt.py show` then reads `0xf3e00022` for the core, `0xf3400022`
-for the cache and `0xeec00017` for the GPU.
+−125 mV → −125.00 mV), so the register values are identical. `undervolt.py show`
+then reads `0xf3e00022` for core and cache and `0xf0000017` for the GPU.
 
 ## Register reference
 

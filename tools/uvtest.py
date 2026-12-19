@@ -52,6 +52,11 @@ Usage (run as yourself; it re-runs itself via pkexec, and the loads run as you):
                 [--coarse 10] [--fine 5] [--margin 15] [--scale X] [--fresh]
                 [--core MV --cache MV --gpu MV]   # the planes not being swept
   uvtest.py status [--plane P]
+  G-low     (verify only) gpuverify light mode (little work per round, random
+            20-500 ms pauses) with the iGPU clock capped at its minimum (RPn,
+            via sysfs; restored afterwards): the lowest-voltage point and idle
+            (RC6) <-> busy transitions, as when the iGPU only drives the display
+  G-bursts  the same without the cap: clocks wander through the middle range
 
 Common: --pl1 21 --pl2 28 --tau 4 (power limit during the test; the previous
 value is restored at the end; --no-pl keeps the current one), --gputest
@@ -59,8 +64,8 @@ verify|vkmark (a sweep keeps the one it started with), --mprime PATH (default:
 `mprime` in PATH, else ~/mprime/mprime), --dir DIR (default uvtest-results in
 the repo: state, log, samples.csv, results.csv, outputs).
 Durations per part at --scale 1: A 40 s per core, B 30 s per pair, C 40 + 90 s,
-D-bursts 45 s, E 30 s per core, L 60 s, D-idle 90 s, G 120 s; about 11 minutes
-per CPU step. --quick = --scale 0.2.
+D-bursts 45 s, E 30 s per core, L 60 s, D-idle 90 s, G 120 s, G-low and
+G-bursts 60 s each; about 11 minutes per CPU step, 5.5 per GPU step. --quick = --scale 0.2.
 Don't press the Cooler Boost key during a test: a cooler CPU is more stable, so
 the result would be optimistic. The fan curve in the EC is used as it is.
 """
@@ -93,7 +98,7 @@ KPAT = re.compile(r'mce:|machine check|hardware error|\bMCE\b|GPU HANG|i915.*(ha
                   r'rcu.*stall|BUG:|Oops|watchdog', re.I)
 MPRIME_BAD = re.compile(r'FATAL ERROR|ILLEGAL SUMOUT|SUMOUT error|Hardware failure|'
                         r'Possible hardware|TORTURE TEST FAILED|Rounding was', re.I)
-BASE = {'A': 40, 'B': 30, 'C': 90, 'D': 45, 'E': 30, 'L': 60, 'I': 90, 'G': 120}
+BASE = {'A': 40, 'B': 30, 'C': 90, 'D': 45, 'E': 30, 'L': 60, 'I': 90, 'G': 120, 'H': 60}
 PSTORE_DIR = '/var/lib/systemd/pstore'
 PSTORE_SYS = '/sys/fs/pstore'
 PANIC_PAT = re.compile(r'panic|mce:|machine check|hardware error|BUG:|Oops|general protection|'
@@ -514,34 +519,80 @@ GV_REF = 'gpuverify-ref.txt'
 GV_BAD = re.compile(r'^(MISMATCH|GPU RESET|GL error).*', re.M)
 
 
+GV_REF_LIGHT = 'gpuverify-ref-light.txt'
+GV_LIGHT = ['--iters', '256', '--layers', '6', '--gap-ms', '20:500']   # light mode
+SYSFS_SAVED = {}     # sysfs files changed during a part -> value to put back
+
+
 def gpuverify_reference():
-    """Make the reference hashes once, at the gpu offset 0 (the others known good)."""
-    ref = os.path.join(OUT, GV_REF)
-    if os.path.exists(ref):
+    """Make the reference hashes once (full and light mode), at the gpu offset 0
+    (the other planes at their known-good values)."""
+    todo = [(r, a) for r, a in ((GV_REF, []), (GV_REF_LIGHT, GV_LIGHT))
+            if not os.path.exists(os.path.join(OUT, r))]
+    if not todo:
         return
-    log('gpuverify: making the reference at gpu offset 0')
     apply_offsets(dict(SAFE, gpu=0))
-    p = start([gpuverify_bin(), '--seconds', '10', '--ref', ref],
-              os.path.join(OUT, 'out', 'gpuverify-ref.txt'))
-    try:
-        p.wait(120)
-    except subprocess.TimeoutExpired:
-        pass
-    out = stop(p, signal.SIGTERM)
-    for ln in out.splitlines():
-        log(f'  {ln}')
-    if p.returncode != 0 or not os.path.exists(ref):
-        sys.exit('gpuverify reference failed: see the lines above')
-    own(ref)
+    for name, extra in todo:
+        ref = os.path.join(OUT, name)
+        log(f'gpuverify: making the reference {name} at gpu offset 0')
+        p = start([gpuverify_bin(), '--seconds', '10', '--ref', ref] + extra,
+                  os.path.join(OUT, 'out', name))
+        try:
+            p.wait(120)
+        except subprocess.TimeoutExpired:
+            pass
+        out = stop(p, signal.SIGTERM)
+        for ln in out.splitlines():
+            log(f'  {ln}')
+        if p.returncode != 0 or not os.path.exists(ref):
+            sys.exit('gpuverify reference failed: see the lines above')
+        own(ref)
 
 
-def load_gpuverify(tag):
+def igpu_sysfs():
+    """The Intel GPU's DRM sysfs directory (with the gt_*_freq_mhz files), or None."""
+    return next(iter(sorted(os.path.dirname(f) for f in
+                            glob.glob('/sys/class/drm/card[0-9]/gt_RPn_freq_mhz'))), None)
+
+
+def sysfs_set(path, value):
+    SYSFS_SAVED.setdefault(path, open(path).read().strip())
+    with open(path, 'w') as f:
+        f.write(str(value))
+
+
+def sysfs_restore():
+    for path, value in list(SYSFS_SAVED.items()):
+        try:
+            with open(path, 'w') as f:
+                f.write(value)
+        except OSError as e:
+            log(f'warning: could not restore {path} to {value}: {e}')
+        del SYSFS_SAVED[path]
+
+
+def cap_igpu_min():
+    """Hold the iGPU at its lowest clock (RPn): max and boost frequency = RPn."""
+    d = igpu_sysfs()
+    if d is None:
+        sys.exit('no Intel GPU frequency controls in /sys/class/drm')
+    rpn = open(os.path.join(d, 'gt_RPn_freq_mhz')).read().strip()
+    for name in ('gt_boost_freq_mhz', 'gt_max_freq_mhz'):
+        sysfs_set(os.path.join(d, name), rpn)
+
+
+def load_gpuverify(tag, light=False, cap=False):
     out = os.path.join(OUT, 'out', tag + '.txt')
-    p = start([gpuverify_bin(), '--ref', os.path.join(OUT, GV_REF)], out)
+    if cap:
+        cap_igpu_min()
+    ref = os.path.join(OUT, GV_REF_LIGHT if light else GV_REF)
+    p = start([gpuverify_bin(), '--ref', ref] + (GV_LIGHT if light else []), out)
 
     def finish():
         early = p.poll()
         txt = stop(p, signal.SIGTERM)
+        if cap:
+            sysfs_restore()
         bad = GV_BAD.search(txt)
         if bad:
             return 'gpuverify: ' + bad.group(0).strip()
@@ -578,6 +629,8 @@ def battery(kind, scale):
         parts.append(('L-light', sec['L'], cores, lambda t: load_light(t, cores)))
     if kind in ('gpu', 'all') and GPUTEST == 'verify':
         parts.append(('G-igpu', sec['G'], [0], load_gpuverify))
+        parts.append(('G-low', sec['H'], [0], lambda t: load_gpuverify(t, light=True, cap=True)))
+        parts.append(('G-bursts', sec['H'], [0], lambda t: load_gpuverify(t, light=True)))
     elif kind in ('gpu', 'all'):
         uuid = igpu_uuid()
         if uuid:
@@ -1009,6 +1062,7 @@ def main():
         log(f'exit: {e}')
         raise
     finally:
+        sysfs_restore()                     # e.g. the iGPU clock cap of G-low
         for p in list(CHILDREN):
             stop(p, signal.SIGKILL, wait=5)
         apply_offsets(SAFE)
