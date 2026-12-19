@@ -38,7 +38,7 @@ DEV = '/dev/cpu/0/msr'
 MSR_OC_MAILBOX = 0x150
 MSR_FLEX_RATIO = 0x194          # bit 20: overclocking lock
 PLANES = {'core': 0, 'gpu': 1, 'cache': 2}
-LIMITS = {'core': (-125, 0), 'cache': (-125, 0), 'gpu': (-100, 0)}   # mV, no overvolt
+LIMITS = {'core': (-125, 0), 'cache': (-125, 0), 'gpu': (-150, 0)}   # mV, no overvolt
 
 
 def msr_open(flags):

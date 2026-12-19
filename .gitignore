@@ -7,3 +7,5 @@
 *.esl
 *.ESL
 __pycache__/
+# tools/uvtest.py output (logs, samples, state)
+uvtest-results/

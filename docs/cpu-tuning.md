@@ -35,16 +35,18 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 
 | Setting | Value used here | Linux |
 |---|---|---|
-| CPU core offset | −80 mV | `undervolt.py --core -80` |
-| CPU cache (ring) offset | −80 mV | `undervolt.py --cache -80` |
-| Intel GPU (HD 4600) offset | −30 mV | `undervolt.py --gpu -30` |
+| CPU core offset | −100 mV | `undervolt.py --core -100` |
+| CPU cache (ring) offset | −100 mV | `undervolt.py --cache -100` |
+| Intel GPU (HD 4600) offset | −135 mV | `undervolt.py --gpu -135` |
 | PL1 (long term), clamp on | 23 W | `plclamp.py --pl1 23` (clamp always on) |
 | PL1 time window | 4 s | `plclamp.py --tau 4` |
 | PL2 (short term) | 28 W | `plclamp.py --pl2 28` |
 | Turbo ratios (1/2/3/4 cores) | 34/33/32/32 (stock) | nothing to do |
 
-**The undervolt values are for one specific CPU.** Every chip has a different
-voltage margin; −80 mV may freeze yours, or yours may take more. Find your own
+**The undervolt values are for one specific CPU.** They were found with
+`tools/uvtest.py` and passed two hours of validation (see
+[Results on the test CPU](#results-on-the-test-cpu)). Every chip has a different
+voltage margin: −100 mV may freeze yours, or yours may take more. Find your own
 values as below. The power limits depend on your cooling (paste, dust, fan
 wear, ambient temperature) and on the fan curve
 ([fan-curve.md](fan-curve.md)); 23/28 W suits the `balanced` curve, 25/30 W
@@ -52,21 +54,220 @@ with τ 3 s also works if you accept more heat and fan noise.
 
 ### Finding your undervolt
 
-The tool's changes last until reboot, so a crash during testing costs nothing
-more than a reboot:
+The offsets last until reboot, so a crash while testing costs only a reboot. If
+the boot service is installed, it puts back its stored values.
 
-1. Start at `--core -30 --cache -30 --gpu 0`. Move core and cache together
-   at first; fine-tune them separately later if you want.
+`tools/uvtest.py` automates the search. It sweeps one voltage plane (core, cache
+or GPU) at a time. At each offset it runs a battery of short loads, each aimed at
+a different way an undervolt fails, and stops at the first failure. It records
+everything, survives crashes, and suggests a daily value with a safety margin.
+
+**Requirements** (Ubuntu package names):
+
+- `stress-ng`
+- mprime (Prime95 for Linux, from [mersenne.org](https://www.mersenne.org/download/)):
+  unpack it to `~/mprime`, or pass `--mprime PATH`
+- for the GPU check: `gcc libegl-dev libgles-dev`. `tools/gpuverify.c` is
+  compiled on first use. It talks to the Intel GPU headless, so it also works
+  while the desktop runs on the NVIDIA GPU.
+- optional: `rasdaemon`, which logs corrected hardware errors that the test also
+  counts as failures
+- optional: `vkmark`, only if you want `--gputest vkmark`
+- root for the MSRs. Run it as yourself: it restarts itself through `pkexec`,
+  or you can use `sudo`. The loads still run as your user.
+
+**What one step runs** (durations at `--scale 1`):
+
+| Part | Load | Aimed at |
+|---|---|---|
+| A-core0…3 | mprime small FFTs (SSE2), 1 thread pinned to each physical core, 40 s each | the 1-core turbo (3.3–3.4 GHz), where the voltage need is highest; cores differ |
+| B-cores01, B-cores23 | the same on two cores, 30 s each | the 2-core turbo |
+| C-avx3 | mprime AVX2/FMA3, 1 thread, 40 s | large current steps at a medium clock |
+| C-all | mprime AVX2/FMA3 on all 8 threads, 90 s | full load at a low clock under the power limit |
+| D-bursts | `stress-ng --verify` on 8 threads, frozen and resumed every 20–500 ms, 45 s | fast load changes |
+| G-igpu | gpuverify (or vkmark) on the Intel GPU, 120 s | GPU plane only, and in `check` |
+| D-idle | nothing, 45 s | deep C-states and wake-up: undervolts often crash at idle |
+
+A CPU step takes about 7.5 minutes, a GPU step (G-igpu and D-idle only) about 3.
+
+**A step fails on:**
+
+- an mprime error (rounding, SUMOUT, wrong result) or a stress-ng verify failure
+- a gpuverify mismatch or GPU reset
+- a load that exits by itself
+- a new kernel message: machine check, hardware error, GPU hang, lockup,
+  segfault, Oops…
+- a new rasdaemon record
+- a crash
+
+**Commands** (from the repository root; the values are examples):
+
+```
+tools/uvtest.py check --quick                     # 2-minute smoke test at the current values
+tools/uvtest.py readback                          # do the core and cache offsets share a rail?
+tools/uvtest.py run --plane core                  # sweep the core offset
+tools/uvtest.py run --plane cache --core -100     # then the cache, core at its new value
+tools/uvtest.py --pl1 30 --pl2 35 run --plane gpu --core -100 --cache -100
+tools/uvtest.py check --core -100 --cache -100 --gpu -135 --scale 6   # ~1 h validation
+tools/uvtest.py status                            # results so far (no root needed)
+```
+
+Options before the command apply to the whole run:
+
+- `--pl1`, `--pl2`, `--tau`: the power limit during the test (default 21/28 W,
+  4 s). The previous limit is restored at the end.
+- `--gputest verify|vkmark`
+- `--mprime PATH`
+- `--dir DIR`: where results go
+
+Options after `run`:
+
+- `--start`: the first offset. The default is the value of the installed boot
+  service, else 0. Starting at e.g. `-50` saves time.
+- `--stop`: the lowest offset to try (default: the tool's limit)
+- `--coarse 10`, `--fine 5`: step sizes in mV
+- `--margin 15`: added back to the limit for the suggested value
+- `--scale X`: multiplies every duration
+- `--fresh`: start over
+- `--core`, `--cache`, `--gpu`: the planes not being swept
+
+**The search:** from `--start` it goes down in 10 mV steps while the steps pass.
+After the first failure it tests 5 mV below the last pass. The limit is the
+lowest passing offset. The suggested daily value is the limit plus the margin
+(15 mV), rounded to 5 mV. If it reaches `--stop` without a failure, it says so:
+the real limit is lower.
+
+**Crashes and interruptions:**
+
+- The state is saved to disk before every step and every part.
+- After a crash and reboot, run the same command again. The unfinished step
+  counts as failed, with the previous boot's kernel errors in the log, and the
+  sweep continues.
+- Ctrl-C is not a failure: the next `run` tests that step again.
+- Save your work before starting, run it in a terminal, and leave the laptop
+  alone meanwhile. Other activity skews the idle part and the measurements.
+
+**The power limit during the test** decides which clocks get tested. At 21 W the
+1- and 2-core parts still reach full turbo, so the default is fine for core and
+cache. The CPU and iGPU share one budget, though: at 21 W the iGPU only reached
+about 935 MHz of its 1150 MHz. Sweep the GPU with a higher limit (30/35 W), and
+validate at your daily limit.
+
+**Don't press Cooler Boost** (the fan key) during a test. A cooler CPU is more
+stable, so the result would be optimistic.
+
+**Order:** core first, then cache with the core at its new value, then the GPU
+with both, then one long `check` of all three together.
+`readback` tells you whether the cache needs its own sweep. On the test CPU, the
+cache offset moved the core voltage by only 9 mV of 80, so it did.
+
+**Output** in `uvtest-results/` (git-ignored):
+
+| File | Contents |
+|---|---|
+| `uvtest.log` | every part: pass/fail, max temperature, VID, clock, package power, fan, throttling |
+| `results.csv` | one line per step or check |
+| `samples.csv` | 1 s samples: core temperatures, package W, MHz, VID, throttle flag, iGPU MHz, fan duty |
+| `state-<plane>.json` | sweep state (what `status` and a resumed `run` read) |
+| `out/` | raw output of every load |
+| `gpuverify-ref.txt` | gpuverify's reference hashes, made once at GPU offset 0 |
+
+#### gpuverify: catching GPU artifacts
+
+An undervolted GPU usually draws wrong pixels or computes wrong values before it
+hangs. Benchmarks like vkmark or glmark2 only notice the hang.
+`tools/gpuverify.c` repeats the same work and compares every result bit for bit.
+Each round has two parts:
+
+- **Compute:** a GLES 3.1 compute shader runs integer hash chains through shared
+  memory, plus a float chain with sin/fract. The integer results are checked
+  against the same calculation on the CPU.
+- **Render:** a 1024×1024 off-screen image of 48 alpha-blended quads, each pixel
+  taking 16 dependent trilinear texture samples.
+
+Every round must equal the first one exactly. With `--ref FILE`, the first round
+must also match hashes stored earlier at a safe offset. If FILE doesn't exist,
+gpuverify writes it. One round takes about 250 ms on the HD 4600, at its full
+clock.
+
+It runs on the EGL device platform, picks the GPU whose renderer name contains
+"Intel", and asks the driver to report GPU resets. It also works on its own:
+
+```
+gcc -O2 -Wall -o gpuverify tools/gpuverify.c -lEGL -lGLESv2
+./gpuverify --list                    # GPUs it can see
+./gpuverify --seconds 60 --ref ref.txt
+```
+
+| Option or exit code | Meaning |
+|---|---|
+| `--seconds N` | run time (default: until Ctrl-C) |
+| `--ref FILE` | compare the first round with FILE, or write FILE if it doesn't exist |
+| `--iters N` | length of the compute chains |
+| `--match STR` | choose a GPU by renderer name |
+| `--keep-going` | count errors instead of stopping at the first |
+| exit 0 | no errors |
+| exit 1 | mismatch: lines start with `MISMATCH` and show the first differing word or pixel |
+| exit 2 | setup error |
+| exit 3 | GPU reset or context lost |
+
+#### Without the script
+
+1. Start at `--core -30 --cache -30 --gpu 0`.
 2. Test with a full load (`stress-ng --cpu 8 --timeout 10m`), a lightly
    threaded load, and a few hours of normal use. Undervolt crashes often show at
    idle or under light load, not only under stress.
-3. Go down 10 mV at a time. At the first crash, freeze or calculation error,
-   go back up by 10–20 mV for a margin.
-4. The iGPU offset separately: test with a 3D load on the Intel GPU.
+3. Go down 10 mV at a time. At the first crash, freeze or calculation error, go
+   back up by 15–20 mV for a margin.
+4. Do the iGPU separately, with a 3D load on the Intel GPU.
 5. Only then install the boot service.
 
-The tool refuses offsets above 0 (no overvolting) and below −125 mV (core,
-cache) or −100 mV (GPU).
+The tool refuses offsets above 0 (no overvolting), and below −125 mV for the
+core and cache or −150 mV for the GPU.
+
+### Results on the test CPU
+
+Each plane was swept as above. Core and cache were swept at PL1 21 W / PL2 28 W,
+the GPU at 30/35 W.
+
+**Core** (cache −80, GPU −30):
+
+| Offset | Result | All-core clock, mprime AVX2 at 21 W |
+|---|---|---|
+| −80 | pass | 1470 MHz |
+| −90 | pass | 1500 MHz |
+| −100 | pass | 1508 MHz |
+| −110 | pass | 1553 MHz |
+| −115 | pass | 1556 MHz |
+| −120 | **crash** (hard reset, nothing logged) under the 2-core load | |
+
+The limit is −115 mV. The daily value is −100 mV, which leaves 15 mV of margin
+to the last pass and 20 mV to the crash. Going from −80 to −115 gave 6 % more
+all-core clock at the same power.
+
+**Cache** (core −100): everything from −80 to −125 mV (the tool's limit) passed.
+Going deeper gained nothing measurable: idle package power stayed at 8.0–8.2 W,
+and the all-core clock stayed between 1501 and 1529 MHz, which is within noise.
+The daily value is −100 mV, the same as the core, with 25 mV of margin.
+
+**GPU** (core and cache −100; package power under gpuverify, iGPU at about
+1130 MHz, CPU nearly idle):
+
+| GPU offset | Result | Package power |
+|---|---|---|
+| −30 | pass | 28.5 W |
+| −60 | pass | 27.2 W |
+| −90 | pass | 26.0 W |
+| −120 | pass | 25.2 W |
+| −150 | pass | 24.5 W |
+
+There were no mismatches in over 6,000 checked rounds. −150 mV is where the
+test stopped, not a failure. Each 10 mV saves about 0.3 W near the end, 4 W in
+total from −30. The daily value is −135 mV.
+
+**Validation:** −100 / −100 / −135 passed `check --scale 6` twice (2 × 56 min)
+at PL1 23 W / PL2 28 W / 4 s, including 12 minutes of gpuverify each time
+(2,787 rounds, 0 errors).
 
 ## Why a power limit with clamp
 
@@ -87,13 +288,21 @@ The **clamp** is essential: without it the CPU will not go below its 2.4 GHz
 base clock to meet PL1, needs more than 25 W at 2.4 GHz all-core, and ends up
 throttling on temperature again.
 
-The undervolt adds 13 % all-core clock at the same power (25 W: 2.01 GHz
-without, 2.28 GHz with −80/−80/−30 mV). With 23/28 W and the `balanced` fan
+The undervolt adds 13 % all-core clock at the same power (`stress-ng --cpu 8`
+at 25 W: 2.01 GHz without, 2.28 GHz with −80/−80/−30 mV). Going on from −80 to
+−115 mV on the core added another 6 %, and the GPU offset saves up to 4 W under
+GPU load ([Results on the test CPU](#results-on-the-test-cpu)). With 23/28 W and the `balanced` fan
 curve, 8 threads settle at 84–85 °C, fan 45 %, 2.15 GHz.
 
 Lightly threaded loads (1–2 threads) still reach 97–98 °C on the hottest core
 for up to a minute: that is heat density in one core, and more fan doesn't
 help. Lower 1–2 core turbo ratios would.
+
+On the test unit the cores also differ. The same single-core load at 23 W takes
+core 0 to 99 °C, where it throttles for 30–40 % of the time, but core 3 only to
+86–90 °C. That spread points to dry paste or poor heatsink contact over that
+side of the die. If you see the same in `uvtest.log` or turbostat, a repaste is
+worth more single-core clock than any further undervolt.
 
 ## Linux
 
@@ -120,7 +329,7 @@ sudo modprobe msr
 sudo python3 tools/plclamp.py show
 sudo python3 tools/plclamp.py apply --pl1 23 --pl2 28 --tau 4 --yes
 sudo python3 tools/undervolt.py show
-sudo python3 tools/undervolt.py apply --core -80 --cache -80 --gpu -30 --yes   # your values
+sudo python3 tools/undervolt.py apply --core -100 --cache -100 --gpu -135 --yes   # your values
 sudo python3 tools/undervolt.py reset --yes                                    # back to 0
 ```
 
@@ -134,14 +343,15 @@ CPU_OUT_OF_SPEC" on the first write; that is expected.
 
 ```
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
-sudo sh systemd/install-undervolt.sh --core -80 --cache -80 --gpu -30    # your values
+sudo sh systemd/install-undervolt.sh --core -100 --cache -100 --gpu -135    # your values
 journalctl -b -u gt60-plclamp -u gt60-undervolt
 ```
 
 The scripts copy the tools to `/usr/local/sbin/gt60-plclamp` and
 `gt60-undervolt`, store the arguments in `/etc/default/gt60-plclamp` and
-`gt60-undervolt`, and do a dry run first (stopping if the values are out of
-range). To change the values, run them again. To remove:
+`gt60-undervolt`, and check the values with a dry run first (stopping if they
+are out of range); the service then writes them. A `--yes` passed to the scripts
+is ignored: the service adds it itself. To change the values, run them again. To remove:
 `sudo systemctl disable gt60-plclamp gt60-undervolt` (the values stay until
 reboot).
 
@@ -163,14 +373,16 @@ cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw    # 23000000
 [ThrottleStop](https://www.techpowerup.com/download/techpowerup-throttlestop/)
 does the same:
 
-- *FIVR*: CPU Core and CPU Cache offset −80 mV (both "Unlock adjustable
-  voltage"), Intel GPU −30 mV, "OK - Save voltages immediately".
+- *FIVR*: CPU Core and CPU Cache offset −99.6 mV (both "Unlock adjustable
+  voltage"), Intel GPU −134.8 mV, "OK - Save voltages immediately". ThrottleStop
+  steps in 1/1024 V, so these are the values next to −100 and −135.
 - *TPL*: Long Power PL1 23 W with **Clamp** ticked, Turbo Time Limit 4 s, Short
   Power PL2 28 W.
 - Start ThrottleStop at logon with that profile.
 
-Both tools round offsets to 1/1024 V the same way (−80 mV → −80.08 mV), so the
-register values are identical.
+Both tools round offsets to 1/1024 V the same way (−100 mV → −99.61 mV,
+−135 mV → −134.77 mV), so the register values are identical. `undervolt.py show`
+then reads `0xf3400022` for core and cache and `0xeec00017` for the GPU.
 
 ## Register reference
 

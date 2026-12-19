@@ -6,7 +6,7 @@ flashing a modified BIOS:
 | Hack | Guide |
 |---|---|
 | Show the hidden BIOS menus (Advanced, overclocking, power, PCH, SA, Secure Boot key management) by changing one EFI variable from Linux or Windows | [docs/unlock-menus.md](docs/unlock-menus.md) |
-| Undervolt the CPU and set a real package power limit with clamp (the BIOS options for both don't work) | [docs/cpu-tuning.md](docs/cpu-tuning.md) |
+| Undervolt the CPU and set a real package power limit with clamp (the BIOS options for both don't work); find your own stable offsets with an automatic, crash-safe test | [docs/cpu-tuning.md](docs/cpu-tuning.md) |
 | Custom fan curve in the embedded controller, applied at every boot (Linux and Windows) | [docs/fan-curve.md](docs/fan-curve.md) |
 | Install the 2023 Microsoft Secure Boot keys and the current dbx from BIOS setup (runtime updates freeze this laptop) | [docs/secure-boot-keys.md](docs/secure-boot-keys.md) |
 | Every BIOS page and setting, visible and hidden, with its EFI variable offset | [docs/bios-menu.md](docs/bios-menu.md) |
@@ -39,9 +39,9 @@ You do all of this at your own risk. In particular:
 - **Don't set voltage offsets in the BIOS.** On E16F4IMS.51A any negative
   offset, even −10 mV, makes the boot fail and resets *all* BIOS settings.
   Undervolt from the OS instead.
-- **Undervolt values depend on the individual CPU.** The −80 mV that is stable
-  here may crash yours. Start small and test (see
-  [cpu-tuning.md](docs/cpu-tuning.md)).
+- **Undervolt values depend on the individual CPU.** The −100 mV (core, cache)
+  and −135 mV (iGPU) that are stable here may crash yours. Test your own with
+  `tools/uvtest.py` (see [cpu-tuning.md](docs/cpu-tuning.md)).
 - **The 7th fan-curve temperature is the EC's emergency shutdown point.** A
   wrong value turns the laptop off within seconds of applying it, or lets the
   CPU run past its limit. Fan profiles made for other boards (e.g. the GT60 0NC
@@ -66,8 +66,8 @@ sudo chattr -i $V && printf '\x07\x00\x00\x00\x02' | sudo tee $V > /dev/null
 # 2. Power limit with clamp + undervolt, at boot and after resume
 sudo systemctl disable --now thermald      # it restores the 200 W limit
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
-# values for the author's CPU: test yours first, they may crash it
-sudo sh systemd/install-undervolt.sh --core -80 --cache -80 --gpu -30
+# values for the author's CPU: find yours with tools/uvtest.py first, these may crash it
+sudo sh systemd/install-undervolt.sh --core -100 --cache -100 --gpu -135
 
 # 3. Fan curve at every boot
 sudo sh systemd/install-ecfan.sh fan-profiles/balanced.rw
@@ -82,6 +82,8 @@ Read the guides before running these: each one explains what to check first.
 | `tools/msihiddenfun.ps1` | Show/hide the BIOS menus from Windows |
 | `tools/undervolt.py` | CPU core/cache/GPU voltage offsets (MSR 0x150) |
 | `tools/plclamp.py` | Package power limits PL1/PL2 with clamp (MSR 0x610) |
+| `tools/uvtest.py` | Undervolt stability test: sweeps one voltage plane with mprime, stress-ng and a GPU check, survives crashes, suggests values |
+| `tools/gpuverify.c` | Bit-exact compute and render check on the Intel GPU, catches undervolt artifacts (used by `uvtest.py`, also runs alone) |
 | `tools/ecfan.py` | Show and set the EC fan curve, with safety checks |
 | `tools/mkdbxesl.py` | Build the dbx hashes missing from your dbx as an ESL file |
 | `tools/ifrdump.py`, `tools/biosmenu.py` | Decode the AMI setup IFR and rebuild the menu tree (`docs/bios-menu.md`) |
