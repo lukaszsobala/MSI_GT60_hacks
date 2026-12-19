@@ -31,15 +31,19 @@ written and fsync'd, so after a crash and reboot, `run` sees the unfinished step
 errors, and carries on. The boot service only ever applies the values in
 /etc/default/gt60-undervolt, so a crash always comes back on known-good values.
 
-Search: start at --start (normally the current known-good value), go down by
---coarse mV while steps pass; after the first failure, step back up and test
---fine mV below the last pass. The limit is the lowest passing offset; the
-suggested daily value is the limit plus --margin mV.
+Search: start at --start (default 0) and go down by --coarse mV while steps
+pass. After the first failure, step back up and test --fine mV below the last
+pass. The limit is the lowest passing offset; the suggested daily value is the
+limit plus --margin mV. Core and GPU sweeps go on until a step fails (or to
+--stop; the only default bound is undervolt.py's -250 mV typo guard, not a
+hardware limit). The cache sweep stops at the core value (--core, or the
+suggestion of a finished core sweep): a deeper cache offset saved no measurable
+power on the test CPU.
 
 Usage (run as yourself; it re-runs itself via pkexec, and the loads run as you):
   uvtest.py readback                       # do core and cache share a rail?
   uvtest.py check [--core MV --cache MV --gpu MV] [--quick | --scale X]
-  uvtest.py run --plane core|cache|gpu [--start -80] [--stop -125]
+  uvtest.py run --plane core|cache|gpu [--start 0] [--stop MV]
                 [--coarse 10] [--fine 5] [--margin 15] [--scale X] [--fresh]
                 [--core MV --cache MV --gpu MV]   # the planes not being swept
   uvtest.py status [--plane P]
@@ -742,16 +746,40 @@ def sweep(s, path, kind):
                    'pass' if ok else 'FAIL')
 
 
+def suggestion(s):
+    """Daily value of a finished sweep: limit + margin, rounded to 5 mV."""
+    if not s.get('done') or s['last_pass'] is None:
+        return None
+    return min(0, 5 * round((s['last_pass'] + s['margin']) / 5))
+
+
+def core_result():
+    """The suggested core value from a finished core sweep, or None."""
+    try:
+        return suggestion(json.load(open(os.path.join(OUT, 'state-core.json'))))
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def report(s):
     log(f'sweep {s["plane"]}: ' + ('done' if s['done'] else 'in progress'))
     for h in s['history']:
         log(f'  {h["offset"]:+6g} mV  {h["verdict"]:4}  {h["part"]} {h["reason"]}')
     if s['done']:
         if s['last_pass'] is None:
-            log(f'  the start value {s["start"]} mV failed: rerun with a higher --start')
+            log(f'  the start value {s["start"]:+g} mV failed: '
+                + ('unstable even without this offset; check the other planes\' values'
+                   if s['start'] == 0 else 'rerun with a higher --start'))
         else:
-            sugg = min(0, 5 * round((s['last_pass'] + s['margin']) / 5))
-            stop_note = ' (reached --stop; may go lower)' if s['first_fail'] is None else ''
+            sugg = suggestion(s)
+            if s['first_fail'] is not None:
+                stop_note = ''
+            elif s['plane'] == 'cache' and s['stop'] == s['fixed']['core']:
+                stop_note = ' (reached the core value; the cache is not swept deeper)'
+            elif s['stop'] <= uv.LIMITS[s['plane']][0]:
+                stop_note = ' (no failure down to the -250 mV guard of undervolt.py)'
+            else:
+                stop_note = ' (reached --stop; may go lower)'
             log(f'  limit {s["last_pass"]:+g} mV{stop_note}; suggested daily value '
                 f'{sugg:+g} mV (limit + {s["margin"]} mV margin); validate it with '
                 f'`check --{s["plane"]} {sugg:g} --scale 6`')
@@ -878,7 +906,16 @@ def main():
         sys.exit('overclocking lock is set (MSR 0x194 bit 20)')
     if args.cmd == 'run':
         lo = uv.LIMITS[args.plane][0]
-        args.start = SAFE[args.plane] if args.start is None else args.start
+        args.start = 0.0 if args.start is None else args.start
+        new = args.fresh or not os.path.exists(os.path.join(OUT, f'state-{args.plane}.json'))
+        if args.plane == 'cache' and new:
+            core = args.core if args.core is not None else core_result()
+            if core is None:
+                sys.exit('the cache sweep stops at the core value: pass --core MV (the core '
+                         'offset you will use), or finish a core sweep first')
+            args.core = core                    # sweep the cache with the core at that value
+            if args.stop is None:
+                args.stop = core
         args.stop = lo if args.stop is None else max(args.stop, lo)
     if shutil.which('stress-ng') is None:
         sys.exit('stress-ng not found')

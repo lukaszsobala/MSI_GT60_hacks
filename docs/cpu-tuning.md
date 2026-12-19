@@ -89,6 +89,8 @@ everything, survives crashes, and suggests a daily value with a safety margin.
 | D-idle | nothing, 45 s | deep C-states and wake-up: undervolts often crash at idle |
 
 A CPU step takes about 7.5 minutes, a GPU step (G-igpu and D-idle only) about 3.
+Sweeps start at 0 and assume nothing about your chip. A core sweep that ends
+around −120 mV takes about 1.75 hours.
 
 **A step fails on:**
 
@@ -106,7 +108,7 @@ A CPU step takes about 7.5 minutes, a GPU step (G-igpu and D-idle only) about 3.
 tools/uvtest.py check --quick                     # 2-minute smoke test at the current values
 tools/uvtest.py readback                          # do the core and cache offsets share a rail?
 tools/uvtest.py run --plane core                  # sweep the core offset
-tools/uvtest.py run --plane cache --core -100     # then the cache, core at its new value
+tools/uvtest.py run --plane cache               # then the cache, 0 down to the core result
 tools/uvtest.py --pl1 30 --pl2 35 run --plane gpu --core -100 --cache -100
 tools/uvtest.py check --core -100 --cache -100 --gpu -135 --scale 6   # ~1 h validation
 tools/uvtest.py status                            # results so far (no root needed)
@@ -122,9 +124,11 @@ Options before the command apply to the whole run:
 
 Options after `run`:
 
-- `--start`: the first offset. The default is the value of the installed boot
-  service, else 0. Starting at e.g. `-50` saves time.
-- `--stop`: the lowest offset to try (default: the tool's limit)
+- `--start`: the first offset (default 0). If you already know a stable value,
+  starting there saves time.
+- `--stop`: the lowest offset to try. By default core and GPU sweeps go on until
+  a step fails; the only bound is the tool's −250 mV typo guard. The cache sweep
+  stops at the core value (see below).
 - `--coarse 10`, `--fine 5`: step sizes in mV
 - `--margin 15`: added back to the limit for the suggested value
 - `--scale X`: multiplies every duration
@@ -134,8 +138,14 @@ Options after `run`:
 **The search:** from `--start` it goes down in 10 mV steps while the steps pass.
 After the first failure it tests 5 mV below the last pass. The limit is the
 lowest passing offset. The suggested daily value is the limit plus the margin
-(15 mV), rounded to 5 mV. If it reaches `--stop` without a failure, it says so:
-the real limit is lower.
+(15 mV), rounded to 5 mV. If it reaches `--stop` or the −250 mV guard without
+a failure, it says so: the real limit is lower.
+
+**The cache sweep** goes from 0 down to the core value: `--core MV`, or, if you
+leave that out, the suggestion of a finished core sweep. It runs with the core
+at that value. On the test CPU, cache offsets deeper than the core saved no
+measurable power (see the results), so there is little to gain from testing
+further. Pass `--stop` to go deeper anyway.
 
 **Crashes and interruptions:**
 
@@ -156,7 +166,7 @@ validate at your daily limit.
 **Don't press Cooler Boost** (the fan key) during a test. A cooler CPU is more
 stable, so the result would be optimistic.
 
-**Order:** core first, then cache with the core at its new value, then the GPU
+**Order:** core first, then cache (it takes the core result), then the GPU
 with both, then one long `check` of all three together.
 `readback` tells you whether the cache needs its own sweep. On the test CPU, the
 cache offset moved the core voltage by only 9 mV of 80, so it did.
@@ -222,8 +232,10 @@ gcc -O2 -Wall -o gpuverify tools/gpuverify.c -lEGL -lGLESv2
 4. Do the iGPU separately, with a 3D load on the Intel GPU.
 5. Only then install the boot service.
 
-The tool refuses offsets above 0 (no overvolting), and below −125 mV for the
-core and cache or −150 mV for the GPU.
+The tool refuses offsets above 0 (no overvolting) and below −250 mV. That is
+only a guard against typos (`-1000` for `-100`), not a hardware limit: the
+register holds about ±1000 mV, and how far a chip goes differs from chip to
+chip.
 
 ### Results on the test CPU
 
@@ -245,7 +257,8 @@ The limit is −115 mV. The daily value is −100 mV, which leaves 15 mV of marg
 to the last pass and 20 mV to the crash. Going from −80 to −115 gave 6 % more
 all-core clock at the same power.
 
-**Cache** (core −100): everything from −80 to −125 mV (the tool's limit) passed.
+**Cache** (core −100): everything from −80 to −125 mV passed (−125 was the
+tool's limit at the time; cache sweeps now stop at the core value).
 Going deeper gained nothing measurable: idle package power stayed at 8.0–8.2 W,
 and the all-core clock stayed between 1501 and 1529 MHz, which is within noise.
 The daily value is −100 mV, the same as the core, with 25 mV of margin.
@@ -261,8 +274,9 @@ The daily value is −100 mV, the same as the core, with 25 mV of margin.
 | −120 | pass | 25.2 W |
 | −150 | pass | 24.5 W |
 
-There were no mismatches in over 6,000 checked rounds. −150 mV is where the
-test stopped, not a failure. Each 10 mV saves about 0.3 W near the end, 4 W in
+There were no mismatches in over 6,000 checked rounds. The sweep stopped at
+−150 mV, the tool's limit at the time, without a failure: this iGPU's real limit
+is lower. Each 10 mV saves about 0.3 W near the end, 4 W in
 total from −30. The daily value is −135 mV.
 
 **Validation:** −100 / −100 / −135 passed `check --scale 6` twice (2 × 56 min)

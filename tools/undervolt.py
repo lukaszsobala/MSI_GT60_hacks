@@ -38,7 +38,9 @@ DEV = '/dev/cpu/0/msr'
 MSR_OC_MAILBOX = 0x150
 MSR_FLEX_RATIO = 0x194          # bit 20: overclocking lock
 PLANES = {'core': 0, 'gpu': 1, 'cache': 2}
-LIMITS = {'core': (-125, 0), 'cache': (-125, 0), 'gpu': (-150, 0)}   # mV, no overvolt
+# Typo guard (e.g. -1000 for -100), not a hardware limit: the register holds about
+# +-1000 mV, and how far a chip goes differs from chip to chip. No overvolting.
+LIMITS = {'core': (-250, 0), 'cache': (-250, 0), 'gpu': (-250, 0)}   # mV
 
 
 def msr_open(flags):
