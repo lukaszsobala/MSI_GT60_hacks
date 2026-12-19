@@ -37,7 +37,7 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 |---|---|---|
 | CPU core offset | −95 mV (under test) | `undervolt.py --core -95` |
 | CPU cache (ring) offset | −95 mV (under test) | `undervolt.py --cache -95` |
-| Intel GPU (HD 4600) offset | −125 mV (under test) | `undervolt.py --gpu -125` |
+| Intel GPU (HD 4600) offset | −115 mV (under test) | `undervolt.py --gpu -115` |
 | PL1 (long term), clamp on | 23 W | `plclamp.py --pl1 23` (clamp always on) |
 | PL1 time window | 4 s | `plclamp.py --tau 4` |
 | PL2 (short term) | 28 W | `plclamp.py --pl2 28` |
@@ -114,8 +114,8 @@ tools/uvtest.py check --quick                     # 2-minute smoke test at the c
 tools/uvtest.py readback                          # do the core and cache offsets share a rail?
 tools/uvtest.py run --plane core                  # sweep the core offset
 tools/uvtest.py run --plane cache               # then the cache, 0 down to the core result
-tools/uvtest.py --pl1 30 --pl2 35 run --plane gpu --core -95 --cache -100
-tools/uvtest.py check --core -95 --cache -100 --gpu -135 --scale 6   # ~1.3 h validation
+tools/uvtest.py run --plane gpu --core -95 --cache -95 --start -60 --scale 2
+tools/uvtest.py check --core -95 --cache -95 --gpu -115 --scale 6   # ~1.5 h validation
 tools/uvtest.py status                            # results so far (no root needed)
 ```
 
@@ -168,8 +168,10 @@ further. Pass `--stop` to go deeper anyway.
 **The power limit during the test** decides which clocks get tested. At 21 W the
 1- and 2-core parts still reach full turbo, so the default is fine for core and
 cache. The CPU and iGPU share one budget, though: at 21 W the iGPU only reached
-about 935 MHz of its 1150 MHz. Sweep the GPU with a higher limit (30/35 W), and
-validate at your daily limit.
+about 935 MHz of its 1150 MHz under vkmark. At 23 W gpuverify averaged about
+1080 MHz, which is close enough; at 30/35 W it holds 1100–1150 MHz. The light GPU
+parts draw only ~10 W, so the limit doesn't matter for them. Validate at your
+daily limit.
 
 **Don't press Cooler Boost** (the fan key) during a test. A cooler CPU is more
 stable, so the result would be optimistic.
@@ -237,6 +239,36 @@ gcc -O2 -Wall -o gpuverify tools/gpuverify.c -lEGL -lGLESv2
 | exit 2 | setup error |
 | exit 3 | GPU reset or context lost |
 
+#### Extended verification
+
+After the sweeps, run `check` with all three values at your daily power limit.
+It runs every part, CPU and GPU, and stops at the first failure. One round at
+`--scale 1` takes about 15 minutes:
+
+| `--scale` | Duration | Each light part gets |
+|---|---|---|
+| 6 | ~1.5 h | E-burst 3 min per core, L-light, G-low and G-bursts 6 min each, idle 9 min |
+| 16 | ~4 h | G-low and G-bursts 16 min each, idle 24 min |
+| 24 | ~6 h (overnight) | G-low and G-bursts 24 min each, idle 36 min |
+
+```
+tools/uvtest.py --pl1 23 --pl2 28 check --core -95 --cache -95 --gpu -115 --scale 24
+```
+
+Or several shorter rounds, which give more changes between parts than a few long
+ones. Use `sudo`, so the password is asked only once:
+
+```
+for i in 1 2 3 4; do
+  sudo tools/uvtest.py --pl1 23 --pl2 28 check --core -95 --cache -95 --gpu -115 --scale 6 || break
+done
+```
+
+A `check` keeps no state. After a crash, the last part line in `uvtest.log` shows
+what was running, and the crash record shows why (see below). Days of normal use
+remain the final test: on the test CPU, two combinations crashed on the desktop
+after passing every check.
+
 #### Without the script
 
 1. Start at `--core -30 --cache -30 --gpu 0`.
@@ -256,7 +288,7 @@ chip.
 ### Results on the test CPU
 
 Each plane was swept as above. Core and cache were swept at PL1 21 W / PL2 28 W,
-the GPU at 30/35 W.
+the GPU at 30/35 W (full clock) and at 23/28 W (with the light GPU parts).
 
 **Core** (cache −80, GPU −30):
 
@@ -291,8 +323,9 @@ under light desktop load. This time the kernel wrote no crash record: a hard
 freeze. Both crashed combinations had the cache at −100 and the iGPU at −135. The
 iGPU had only been tested at full clock, while on the desktop it mostly idles at
 its lowest clock, so the iGPU is a suspect too. That is why the G-low and
-G-bursts parts were added. The values are being re-tested; the table above shows
-the ones under test.
+G-bursts parts were added. The GPU sweep with them confirmed it (see **GPU at low
+clock** below): at −135 the iGPU computes wrong pixels at its lowest clock. The
+values in the table above are the ones now under test.
 
 **Cache** (core −100): everything from −80 to −125 mV passed (−125 was the
 tool's limit at the time; cache sweeps now stop at the core value).
@@ -316,6 +349,21 @@ There were no mismatches in over 6,000 checked rounds. The sweep stopped at
 is lower. Each 10 mV saves about 0.3 W near the end, 4 W in
 total from −30. −135 mV was the first daily value; it was tested at full clock
 only (see the crashes above).
+
+**GPU at low clock** (core and cache −95, 23/28 W, `--scale 2`: G-low and G-bursts
+2 min each per step):
+
+| GPU offset | Full clock (~1080 MHz) | Capped at 200 MHz (G-low) | G-bursts |
+|---|---|---|---|
+| −60 … −130 | pass | pass | pass |
+| −135 | pass | **FAIL** after 20 s: 72 pixels wrong | |
+| −140 | pass | **FAIL** after 22 s: 868 pixels wrong | |
+
+The iGPU fails at its lowest clock long before it fails at full clock (which
+still passed at −150). The failures were wrong pixels, with no hang and no
+kernel message. Only a bit-exact check catches them, and only at low clock. Both
+failing steps went wrong within about 20 s, while −130 ran 2 minutes clean. The
+limit is −130 mV; the daily value is **−115 mV**.
 
 **Validation:** −100 / −100 / −135 passed `check --scale 6` twice (2 × 56 min)
 at PL1 23 W / PL2 28 W / 4 s, including 12 minutes of gpuverify each time
@@ -388,7 +436,7 @@ sudo modprobe msr
 sudo python3 tools/plclamp.py show
 sudo python3 tools/plclamp.py apply --pl1 23 --pl2 28 --tau 4 --yes
 sudo python3 tools/undervolt.py show
-sudo python3 tools/undervolt.py apply --core -95 --cache -95 --gpu -125 --yes   # your values
+sudo python3 tools/undervolt.py apply --core -95 --cache -95 --gpu -115 --yes   # your values
 sudo python3 tools/undervolt.py reset --yes                                    # back to 0
 ```
 
@@ -402,7 +450,7 @@ CPU_OUT_OF_SPEC" on the first write; that is expected.
 
 ```
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
-sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -125    # your values
+sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -115    # your values
 journalctl -b -u gt60-plclamp -u gt60-undervolt
 ```
 
@@ -433,15 +481,15 @@ cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw    # 23000000
 does the same:
 
 - *FIVR*: CPU Core and CPU Cache offset −94.7 mV (both "Unlock adjustable
-  voltage"), Intel GPU −125.0 mV, "OK - Save voltages immediately". ThrottleStop
-  steps in 1/1024 V, so these are the values next to −95 and −125.
+  voltage"), Intel GPU −115.2 mV, "OK - Save voltages immediately". ThrottleStop
+  steps in 1/1024 V, so these are the values next to −95 and −115.
 - *TPL*: Long Power PL1 23 W with **Clamp** ticked, Turbo Time Limit 4 s, Short
   Power PL2 28 W.
 - Start ThrottleStop at logon with that profile.
 
 Both tools round offsets to 1/1024 V the same way (−95 mV → −94.73 mV,
-−125 mV → −125.00 mV), so the register values are identical. `undervolt.py show`
-then reads `0xf3e00022` for core and cache and `0xf0000017` for the GPU.
+−115 mV → −115.23 mV), so the register values are identical. `undervolt.py show`
+then reads `0xf3e00022` for core and cache and `0xf1400017` for the GPU.
 
 ## Register reference
 

@@ -40,7 +40,7 @@ You do all of this at your own risk. In particular:
   offset, even −10 mV, makes the boot fail and resets *all* BIOS settings.
   Undervolt from the OS instead.
 - **Undervolt values depend on the individual CPU.** The −95 mV (core and
-  cache) and −125 mV (iGPU) under test here may crash yours. Deeper values
+  cache) and −115 mV (iGPU) under test here may crash yours. Deeper values
   passed every load test here and still crashed in daily use. Test your own with
   `tools/uvtest.py` (see [cpu-tuning.md](docs/cpu-tuning.md)).
 - **The 7th fan-curve temperature is the EC's emergency shutdown point.** A
@@ -68,7 +68,7 @@ sudo chattr -i $V && printf '\x07\x00\x00\x00\x02' | sudo tee $V > /dev/null
 sudo systemctl disable --now thermald      # it restores the 200 W limit
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
 # values for the author's CPU: find yours with tools/uvtest.py first, these may crash it
-sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -125
+sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -115
 
 # 3. Fan curve at every boot
 sudo sh systemd/install-ecfan.sh fan-profiles/balanced.rw
