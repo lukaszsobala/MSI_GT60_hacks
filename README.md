@@ -8,6 +8,7 @@ flashing a modified BIOS:
 | Show the hidden BIOS menus (Advanced, overclocking, power, PCH, SA, Secure Boot key management) by changing one EFI variable from Linux or Windows | [docs/unlock-menus.md](docs/unlock-menus.md) |
 | Undervolt the CPU and set a real package power limit with clamp (the BIOS options for both don't work); find your own stable offsets with an automatic, crash-safe test | [docs/cpu-tuning.md](docs/cpu-tuning.md) |
 | Custom fan curve in the embedded controller, applied at every boot (Linux and Windows) | [docs/fan-curve.md](docs/fan-curve.md) |
+| Keyboard colours per zone, the firmware's breathe/wave/dual animations, and effects the firmware can't do: music visualiser, key-press flashes, temperatures, screen colours | [docs/keyboard-lights.md](docs/keyboard-lights.md) |
 | Install the 2023 Microsoft Secure Boot keys and the current dbx from BIOS setup (runtime updates freeze this laptop) | [docs/secure-boot-keys.md](docs/secure-boot-keys.md) |
 | Every BIOS page and setting, visible and hidden, with its EFI variable offset | [docs/bios-menu.md](docs/bios-menu.md) |
 | Flash protection, VBIOS, VT-d and what is still out of reach | [docs/firmware-notes.md](docs/firmware-notes.md) |
@@ -72,6 +73,10 @@ sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -115
 
 # 3. Fan curve at every boot
 sudo sh systemd/install-ecfan.sh fan-profiles/balanced.rw
+
+# 4. Keyboard colours (docs/keyboard-lights.md)
+sudo sh systemd/install-kbdrgb.sh
+kbdrgb --save left=ff0000 middle=ff8000 right=ffff00
 ```
 
 Read the guides before running these: each one explains what to check first.
@@ -86,6 +91,8 @@ Read the guides before running these: each one explains what to check first.
 | `tools/uvtest.py` | Undervolt stability test: sweeps one voltage plane with mprime, stress-ng and a GPU check, survives crashes, suggests values |
 | `tools/gpuverify.c` | Bit-exact compute and render check on the Intel GPU, catches undervolt artifacts (used by `uvtest.py`, also runs alone) |
 | `tools/ecfan.py` | Show and set the EC fan curve, with safety checks |
+| `tools/kbdrgb.py` | Keyboard colours per zone, firmware animations, and a daemon that keeps custom colours ([guide](docs/keyboard-lights.md)) |
+| `tools/kbdfx.py` | Keyboard effects: music visualiser, key-press flashes, temperatures, screen colours |
 | `tools/mkdbxesl.py` | Build the dbx hashes missing from your dbx as an ESL file |
 | `tools/ifrdump.py`, `tools/biosmenu.py` | Decode the AMI setup IFR and rebuild the menu tree (`docs/bios-menu.md`) |
 | `systemd/` | Services and install scripts for the three Linux tools |

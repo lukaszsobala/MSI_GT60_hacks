@@ -1,0 +1,12 @@
+[Unit]
+Description=GT60 keyboard colours: restore and redraw after Light/Fn/lid/resume (tools/kbdrgb.py)
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/modprobe ec_sys
+ExecStart=/usr/bin/python3 -I /usr/local/bin/kbdrgb --daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

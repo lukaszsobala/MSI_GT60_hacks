@@ -1,0 +1,3 @@
+# MSI GT60 keyboard light controller (1770:ff00): let the logged-in user set
+# colours with tools/kbdrgb.py through its hidraw node.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1770", ATTRS{idProduct}=="ff00", TAG+="uaccess"
