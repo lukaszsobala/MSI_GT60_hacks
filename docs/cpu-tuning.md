@@ -35,9 +35,9 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 
 | Setting | Value used here | Linux |
 |---|---|---|
-| CPU core offset | −95 mV (under test) | `undervolt.py --core -95` |
-| CPU cache (ring) offset | −95 mV (under test) | `undervolt.py --cache -95` |
-| Intel GPU (HD 4600) offset | −115 mV (under test) | `undervolt.py --gpu -115` |
+| CPU core offset | −90 mV (under test) | `undervolt.py --core -90` |
+| CPU cache (ring) offset | −90 mV (under test) | `undervolt.py --cache -90` |
+| Intel GPU (HD 4600) offset | −100 mV (under test) | `undervolt.py --gpu -100` |
 | PL1 (long term), clamp on | 23 W | `plclamp.py --pl1 23` (clamp always on) |
 | PL1 time window | 4 s | `plclamp.py --tau 4` |
 | PL2 (short term) | 28 W | `plclamp.py --pl2 28` |
@@ -45,7 +45,7 @@ So both are set from the OS: ThrottleStop on Windows, `tools/undervolt.py` and
 
 **The undervolt values are for one specific CPU** (see
 [Results on the test CPU](#results-on-the-test-cpu)); they are still being
-checked in daily use. Every chip has a different voltage margin: −95 mV may
+checked in daily use. Every chip has a different voltage margin: −90 mV may
 freeze yours, or yours may take more. Find your own values as below. The power limits depend on your cooling (paste, dust, fan
 wear, ambient temperature) and on the fan curve
 ([fan-curve.md](fan-curve.md)); 23/28 W suits the `balanced` curve, 25/30 W
@@ -113,8 +113,8 @@ tools/uvtest.py check --quick                     # 2-minute smoke test at the c
 tools/uvtest.py readback                          # do the core and cache offsets share a rail?
 tools/uvtest.py run --plane core                  # sweep the core offset
 tools/uvtest.py run --plane cache               # then the cache, 0 down to the core result
-tools/uvtest.py run --plane gpu --core -95 --cache -95 --start -60 --scale 2
-tools/uvtest.py check --core -95 --cache -95 --gpu -115 --scale 6   # ~1.5 h validation
+tools/uvtest.py run --plane gpu --core -90 --cache -90 --start -60 --scale 2
+tools/uvtest.py check --core -90 --cache -90 --gpu -100 --scale 6   # ~1.5 h validation
 tools/uvtest.py status                            # results so far (no root needed)
 ```
 
@@ -256,7 +256,7 @@ It runs every part, CPU and GPU, and stops at the first failure. One round at
 | 24 | ~6 h (overnight) | G-low and G-bursts 24 min each, idle 36 min |
 
 ```
-tools/uvtest.py --pl1 23 --pl2 28 check --core -95 --cache -95 --gpu -115 --scale 24
+tools/uvtest.py --pl1 23 --pl2 28 check --core -90 --cache -90 --gpu -100 --scale 24
 ```
 
 Or several shorter rounds, which give more changes between parts than a few long
@@ -264,7 +264,7 @@ ones. Use `sudo`, so the password is asked only once:
 
 ```
 for i in 1 2 3 4; do
-  sudo tools/uvtest.py --pl1 23 --pl2 28 check --core -95 --cache -95 --gpu -115 --scale 6 || break
+  sudo tools/uvtest.py --pl1 23 --pl2 28 check --core -90 --cache -90 --gpu -100 --scale 6 || break
 done
 ```
 
@@ -371,13 +371,34 @@ the display):
 |---|---|
 | −100 / −100 / −135 | crash after ~9 min: `CPUs not responding to MCE broadcast: 0,4` (core 0) |
 | −95 / −100 / −135 | hard freeze within minutes, no crash record |
-| −95 / −95 / −115 | in use (the values in the table at the top) |
+| −95 / −95 / −115 | hard freeze as a YouTube video started in Firefox, no crash record |
+| −95 / −95 / −105 | the same freeze, the same way |
+| −90 / −90 / −100 | in use (the values in the table at the top) |
 
-Both crashed combinations had passed every full-load test, and the first one
-also two 1-hour checks. What follows from that, and what the light parts
-(E-burst, L-light, G-low, G-bursts) test for:
+All crashed combinations had passed every full-load test, and the first one
+also two 1-hour checks.
+
+The two video freezes came from the CPU (core or cache; the logs can't tell
+which), not the iGPU. Lowering only the GPU offset didn't stop them. With the
+NVIDIA GPU rendering (PRIME, `prime-select nvidia`), the iGPU only drives the
+panel, and its render engine, the only part the GPU offset affects, stayed
+powered down (RC6) 99.8 % of the time during playback. The CPU decodes
+YouTube's VP9/AV1 video itself, in short bursts that go from idle to full turbo.
+To check the iGPU on your own setup, run this during the load in question; a
+result close to 5000 means the iGPU render engine was asleep:
+
+```
+a=$(cat /sys/class/drm/card1/power/rc6_residency_ms); sleep 5
+b=$(cat /sys/class/drm/card1/power/rc6_residency_ms); echo $((b-a))
+```
+
+(`card1` is the iGPU here; `ls -l /sys/class/drm/` shows which card is i915.)
+
+What follows from all this, and what the light parts (E-burst, L-light, G-low,
+G-bursts) test for:
 
 - Light load and idle need as much testing as full load.
+- Bursty loads such as software video decoding fail before steady load does.
 - The iGPU fails at its lowest clock before it fails at full clock.
 - The weakest core sets the limit for all cores, because the offset is shared.
 
@@ -441,7 +462,7 @@ sudo modprobe msr
 sudo python3 tools/plclamp.py show
 sudo python3 tools/plclamp.py apply --pl1 23 --pl2 28 --tau 4 --yes
 sudo python3 tools/undervolt.py show
-sudo python3 tools/undervolt.py apply --core -95 --cache -95 --gpu -115 --yes   # your values
+sudo python3 tools/undervolt.py apply --core -90 --cache -90 --gpu -100 --yes   # your values
 sudo python3 tools/undervolt.py reset --yes                                    # back to 0
 ```
 
@@ -455,7 +476,7 @@ CPU_OUT_OF_SPEC" on the first write; that is expected.
 
 ```
 sudo sh systemd/install-plclamp.sh --pl1 23 --pl2 28 --tau 4
-sudo sh systemd/install-undervolt.sh --core -95 --cache -95 --gpu -115    # your values
+sudo sh systemd/install-undervolt.sh --core -90 --cache -90 --gpu -100    # your values
 journalctl -b -u gt60-plclamp -u gt60-undervolt
 ```
 
@@ -485,16 +506,16 @@ cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw    # 23000000
 [ThrottleStop](https://www.techpowerup.com/download/techpowerup-throttlestop/)
 does the same:
 
-- *FIVR*: CPU Core and CPU Cache offset −94.7 mV (both "Unlock adjustable
-  voltage"), Intel GPU −115.2 mV, "OK - Save voltages immediately". ThrottleStop
-  steps in 1/1024 V, so these are the values next to −95 and −115.
+- *FIVR*: CPU Core and CPU Cache offset −89.8 mV (both "Unlock adjustable
+  voltage"), Intel GPU −99.6 mV, "OK - Save voltages immediately". ThrottleStop
+  steps in 1/1024 V, so these are the values next to −90 and −100.
 - *TPL*: Long Power PL1 23 W with **Clamp** ticked, Turbo Time Limit 4 s, Short
   Power PL2 28 W.
 - Start ThrottleStop at logon with that profile.
 
-Both tools round offsets to 1/1024 V the same way (−95 mV → −94.73 mV,
-−115 mV → −115.23 mV), so the register values are identical. `undervolt.py show`
-then reads `0xf3e00022` for core and cache and `0xf1400017` for the GPU.
+Both tools round offsets to 1/1024 V the same way (−90 mV → −89.84 mV,
+−100 mV → −99.61 mV), so the register values are identical. `undervolt.py show`
+then reads `0xf4800022` for core and cache and `0xf3400017` for the GPU.
 
 ## Register reference
 
