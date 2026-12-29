@@ -18,9 +18,9 @@ react: the zone under each key you press lights up and fades. Each press
 takes the next colour on the wheel (or --colour). Needs root, to read the
 keyboard's input device; key codes are only mapped to zones, nothing is
 recorded. Zones: left = Esc F1-F4 ` 1-4 Tab Q-R Caps A-F LShift Z-C LCtrl
-Win LAlt; middle = F5-F12 5-0 - = T-] G-' Enter V-/ RShift Space RAlt RCtrl;
-right = the rest (Backspace \\ Ins/Del/Home/End/PgUp/PgDn, arrows,
-numpad).
+LAlt; middle = F5-F12 5-0 - T-] G-' Enter V-/ <> RAlt Win RCtrl;
+right = the rest (= Backspace \\ RShift Ins/Del/Home/End/PgUp/PgDn, arrows,
+numpad). Space lights both left and middle.
 
 heat: a thermometer. Left = CPU package temperature, middle = GPU
 temperature (nouveau/amdgpu hwmon or nvidia-smi; ACPI thermal zone if
@@ -74,14 +74,18 @@ KBD = "/dev/input/by-path/platform-i8042-serio-0-event-kbd"
 
 # Linux key codes (input-event-codes.h) per zone; anything else is right
 LEFT_KEYS = {1, 59, 60, 61, 62, 41, 2, 3, 4, 5, 15, 16, 17, 18, 19, 58, 30,
-             31, 32, 33, 42, 86, 44, 45, 46, 29, 125, 56}
-MID_KEYS = {63, 64, 65, 66, 67, 68, 87, 88, 6, 7, 8, 9, 10, 11, 12, 13, 20,
+             31, 32, 33, 42, 44, 45, 46, 29, 56}
+MID_KEYS = {63, 64, 65, 66, 67, 68, 87, 88, 6, 7, 8, 9, 10, 11, 12, 20,
             21, 22, 23, 24, 25, 26, 27, 34, 35, 36, 37, 38, 39, 40, 28, 47,
-            48, 49, 50, 51, 52, 53, 54, 57, 100, 97, 127}
+            48, 49, 50, 51, 52, 53, 100, 97, 127,
+            125, 126, 86}  # Win and the ISO <> key are right of Space here
+SPAN_KEYS = {57: (0, 1)}  # Space spans the left and middle zones
 
 
-def zone_of(code):
-    return 0 if code in LEFT_KEYS else 1 if code in MID_KEYS else 2
+def zones_of(code):
+    if code in SPAN_KEYS:
+        return SPAN_KEYS[code]
+    return (0,) if code in LEFT_KEYS else (1,) if code in MID_KEYS else (2,)
 
 
 def one_pole(fc):
@@ -231,11 +235,14 @@ def react(args, dev, fd):
             for i in range(0, len(data) - ev.size + 1, ev.size):
                 _, _, typ, code, val = ev.unpack_from(data, i)
                 if typ == 1 and val in (1, 2):      # press or autorepeat
-                    z = zone_of(code)
+                    zs = zones_of(code)
                     if val == 1:
                         hue = (hue + 0.13) % 1.0
-                        colour[z] = fixed or colorsys.hsv_to_rgb(hue, 1, 1)
-                    level[z] = 1.0
+                    for z in zs:
+                        if val == 1:
+                            colour[z] = (fixed or
+                                         colorsys.hsv_to_rgb(hue, 1, 1))
+                        level[z] = 1.0
         for z in range(3):
             v = level[z]
             rgb = tuple(int(255 * min(1.0, v * c + (1 - v) * base * b))

@@ -76,9 +76,11 @@ saved colours.
   `--saturation`.
 
 Zones for `react`: left = Esc, F1–F4, `` ` ``, 1–4, Tab, Q–R, Caps, A–F,
-left Shift, Z–C, left Ctrl, Win, left Alt. Middle = F5–F12, 5–0, −, =, T–],
-G–', Enter, V–/, right Shift, Space, right Alt/Ctrl. Right = the rest
-(Backspace, `\`, Insert/Delete/Home/End/PgUp/PgDn, arrows, numpad).
+left Shift, Z–C, left Ctrl, left Alt. Middle = F5–F12, 5–0, −, T–],
+G–', Enter, V–/, the ISO `<>` key (right of Space on
+this keyboard), right Alt, Win, right Ctrl. Right = the rest
+(=, Backspace, `\`, right Shift, Insert/Delete/Home/End/PgUp/PgDn, arrows, numpad).
+Space lights both the left and middle zones.
 
 ## How it works
 
